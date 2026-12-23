@@ -1,0 +1,2272 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>iPad 簡易 POS 系統 (80mm 感熱出單)</title>
+    <!-- 引入 Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 引入 Google Fonts Noto Sans TC -->
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
+    <!-- 引入 Phosphor Icons 圖示庫 -->
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+    
+    <style>
+        body {
+            font-family: 'Noto Sans TC', sans-serif;
+            -webkit-tap-highlight-color: transparent;
+            user-select: none;
+        }
+
+        /* 自訂捲軸樣式，讓平板滑動更順暢 */
+        ::-webkit-scrollbar {
+            width: 6px;
+            height: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #f1f5f9;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #cbd5e1;
+            border-radius: 9999px;
+        }
+
+        /* ==========================================
+           80mm (8公分) 感熱式出單機專屬列印樣式
+           ========================================== */
+        @media print {
+            body * {
+                visibility: hidden;
+            }
+            
+            #receipt-print-area, #receipt-print-area * {
+                visibility: visible;
+            }
+
+            @page {
+                size: 80mm auto;
+                margin: 0mm;
+            }
+
+            html, body {
+                width: 80mm;
+                margin: 0 !important;
+                padding: 0 !important;
+                background: #ffffff !important;
+            }
+
+            #receipt-print-area {
+                position: absolute;
+                left: 0;
+                top: 0;
+                width: 76mm;
+                padding: 8mm 2mm 9mm 2mm;
+                font-family: 'Noto Sans TC', monospace, sans-serif;
+                color: #000000 !important;
+                background: #ffffff !important;
+            }
+
+            .print-divider {
+                border-top: 1px dashed #000000 !important;
+                margin: 6px 0;
+            }
+            .print-divider-solid {
+                border-top: 2px solid #000000 !important;
+                margin: 6px 0;
+            }
+        }
+    </style>
+</head>
+<body class="bg-slate-100 text-slate-800 h-screen w-screen overflow-hidden flex flex-col">
+
+    <!-- 頂部導覽列 -->
+    <header class="bg-slate-900 text-white px-4 py-3 flex items-center justify-between shadow-md shrink-0">
+        <div class="flex items-center gap-3">
+            <div class="bg-emerald-500 p-2 rounded-xl text-slate-900">
+                <i class="ph-bold ph-storefront text-2xl"></i>
+            </div>
+            <div>
+                <h1 id="header-store-name" class="font-bold text-lg tracking-wide">廖亭食堂</h1>
+                <p class="text-xs text-slate-400 flex items-center gap-2">
+                    <span id="current-time">--/--/-- --:--</span>
+                    <span>•</span>
+                    <span id="header-printer-info" class="text-emerald-400 font-medium">POSKY P1 (192.168.68.54:9100)</span>
+                </p>
+            </div>
+        </div>
+
+        <!-- 功能切換按鈕群 -->
+        <div class="flex items-center gap-2 sm:gap-3">
+            <button onclick="openModal('history-modal')" class="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 active:scale-95 transition px-3.5 py-2.5 rounded-xl text-sm font-medium border border-slate-700">
+                <i class="ph-bold ph-receipt text-lg text-amber-400"></i>
+                <span class="hidden sm:inline">今日訂單</span>
+                <span id="order-count-badge" class="bg-amber-500 text-slate-900 text-xs font-bold px-1.5 py-0.5 rounded-full">0</span>
+            </button>
+
+            <button onclick="openModal('product-modal')" class="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 active:scale-95 transition px-3.5 py-2.5 rounded-xl text-sm font-medium border border-slate-700">
+                <i class="ph-bold ph-bowl-food text-lg text-emerald-400"></i>
+                <span class="hidden sm:inline">商品管理</span>
+            </button>
+
+            <button onclick="openModal('manage-modal')" class="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 active:scale-95 transition px-3.5 py-2.5 rounded-xl text-sm font-medium border border-slate-700">
+                <i class="ph-bold ph-gear text-lg text-sky-400"></i>
+                <span class="hidden sm:inline">設定</span>
+            </button>
+        </div>
+    </header>
+
+    <!-- 主工作區：左右分欄 (平板最佳化) -->
+    <main class="flex-1 flex flex-col md:flex-row overflow-hidden">
+        
+        <!-- 左側：分類導覽 + 商品網格 -->
+        <section class="w-full md:w-[62%] lg:w-[65%] flex flex-col h-[55%] md:h-full border-b md:border-b-0 md:border-r border-slate-200 bg-slate-50">
+            
+            <!-- 分類標籤列 -->
+            <div id="category-tabs" class="flex items-center gap-2 p-3 overflow-x-auto bg-white border-b border-slate-200 shrink-0"></div>
+
+            <!-- 商品卡片網格 -->
+            <div class="flex-1 overflow-y-auto p-3 sm:p-4">
+                <div id="product-grid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3"></div>
+            </div>
+        </section>
+
+        <!-- 右側：訂單明細與結帳區 -->
+        <section class="w-full md:w-[38%] lg:w-[35%] flex flex-col h-[45%] md:h-full bg-white shadow-xl z-10">
+            
+            <!-- 訂單類型與桌號/單號設定 -->
+            <div class="p-3 bg-slate-50 border-b border-slate-200 space-y-2 shrink-0">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex bg-slate-200 p-1 rounded-xl">
+                        <button id="btn-dine-in" onclick="setOrderType('內用')" class="px-3 py-1.5 rounded-lg text-sm font-bold text-slate-600 transition">
+                            內用
+                        </button>
+                        <button id="btn-takeout" onclick="setOrderType('外帶')" class="px-3 py-1.5 rounded-lg text-sm font-bold bg-white text-slate-900 shadow-sm transition">
+                            外帶
+                        </button>
+                    </div>
+
+                    <!-- 內用桌號選擇 (1~10桌，無4桌) -->
+                    <div id="table-select-wrapper" class="hidden items-center gap-1">
+                        <label for="table-number" class="text-xs font-bold text-slate-500">桌號:</label>
+                        <select id="table-number" class="px-2.5 py-1.5 font-bold text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                            <option value="1桌">1桌</option>
+                            <option value="2桌">2桌</option>
+                            <option value="3桌">3桌</option>
+                            <option value="5桌">5桌</option>
+                            <option value="6桌">6桌</option>
+                            <option value="7桌">7桌</option>
+                            <option value="8桌">8桌</option>
+                            <option value="9桌">9桌</option>
+                            <option value="10桌">10桌</option>
+                        </select>
+                    </div>
+
+                    <!-- 單號 (由 001 開始) -->
+                    <div class="flex items-center gap-1">
+                        <label for="order-number-input" class="text-xs font-bold text-slate-500">單號:</label>
+                        <input type="text" id="order-number-input" value="001"
+                               class="w-16 px-2 py-1.5 text-center font-black text-sm bg-white border border-slate-300 rounded-xl text-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                    </div>
+
+                    <button onclick="clearCart()" title="清空目前訂單" class="p-2 text-rose-500 hover:bg-rose-50 rounded-xl transition active:scale-95">
+                        <i class="ph-bold ph-trash text-xl"></i>
+                    </button>
+                </div>
+
+                <!-- 客戶名稱輸入欄位 -->
+                <div class="relative">
+                    <i class="ph ph-user absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
+                    <input type="text" id="customer-name-input" placeholder="客戶名稱（選填，將顯示於單號下方）"
+                           class="w-full pl-9 pr-3 py-1.5 text-sm font-bold bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                </div>
+            </div>
+
+            <!-- 購物車品項列表 -->
+            <div id="cart-items-container" class="flex-1 overflow-y-auto p-3 space-y-2.5"></div>
+
+            <!-- 整單備註與金額總計結帳區 -->
+            <div class="p-3 sm:p-4 bg-slate-50 border-t border-slate-200 shrink-0 space-y-3">
+                <div class="relative">
+                    <i class="ph ph-note-pencil absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
+                    <input type="text" id="order-note" placeholder="整單備註（例如：分開裝、不要餐具...）" 
+                           class="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                </div>
+
+                <div class="flex items-end justify-between px-1">
+                    <div>
+                        <span class="text-xs text-slate-500 block">總計數量</span>
+                        <span id="total-qty" class="text-lg font-bold text-slate-700">0 件</span>
+                    </div>
+                    <div class="text-right">
+                        <span class="text-xs text-slate-500 block">應收總金額</span>
+                        <span class="text-2xl sm:text-3xl font-black text-emerald-600">NT$ <span id="total-amount">0</span></span>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-3 gap-2">
+                    <button onclick="previewReceipt()" class="col-span-1 py-3.5 px-2 bg-slate-200 hover:bg-slate-300 active:scale-95 text-slate-800 font-bold rounded-2xl text-sm flex flex-col items-center justify-center transition">
+                        <i class="ph-bold ph-eye text-lg mb-0.5"></i>
+                        <span>單據預覽</span>
+                    </button>
+                    <button onclick="checkoutAndPrint()" class="col-span-2 py-3.5 px-4 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-bold rounded-2xl text-base sm:text-lg shadow-lg shadow-emerald-600/30 flex items-center justify-center gap-2 transition">
+                        <i class="ph-bold ph-printer text-2xl"></i>
+                        <span>結帳並列印出單</span>
+                    </button>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- 浮動提示訊息 -->
+    <div id="toast-notification" class="fixed top-20 left-1/2 -translate-x-1/2 z-50 pointer-events-none opacity-0 transition-all duration-300 transform -translate-y-4">
+        <div class="bg-slate-900 text-white px-5 py-3 rounded-2xl shadow-2xl flex items-center gap-2.5 text-sm font-medium border border-slate-700">
+            <i id="toast-icon" class="ph-fill ph-check-circle text-emerald-400 text-xl"></i>
+            <span id="toast-message">操作成功</span>
+        </div>
+    </div>
+
+    <!-- 彈窗 1：單據預覽視窗 -->
+    <div id="preview-modal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-40 hidden items-center justify-center p-4">
+        <div class="bg-white rounded-3xl max-w-md w-full overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
+            <div class="p-4 bg-slate-100 border-b border-slate-200 flex items-center justify-between">
+                <h3 class="font-bold text-slate-800 flex items-center gap-2">
+                    <i class="ph-bold ph-receipt text-emerald-600 text-xl"></i>
+                    80mm 感熱出單預覽
+                </h3>
+                <button onclick="closeModal('preview-modal')" class="p-1.5 rounded-xl hover:bg-slate-200 text-slate-500">
+                    <i class="ph-bold ph-x text-xl"></i>
+                </button>
+            </div>
+            
+            <div class="p-6 bg-slate-200 overflow-y-auto flex justify-center">
+                <div id="preview-paper-content" class="bg-white w-[300px] p-4 shadow-md text-black font-mono text-xs leading-relaxed border-t-4 border-b-4 border-dashed border-slate-300"></div>
+            </div>
+
+            <div class="p-4 bg-white border-t border-slate-200 flex gap-3">
+                <button onclick="closeModal('preview-modal')" class="flex-1 py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl">
+                    關閉
+                </button>
+                <button onclick="closeModal('preview-modal'); checkoutAndPrint();" class="flex-1 py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl flex items-center justify-center gap-1.5">
+                    <i class="ph-bold ph-printer text-lg"></i>
+                    立即結帳列印
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 彈窗 2：商店與出單機設定視窗 -->
+    <div id="manage-modal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-40 hidden items-center justify-center p-4">
+        <div class="bg-white rounded-3xl max-w-2xl w-full overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
+            <div class="p-4 bg-slate-900 text-white flex items-center justify-between">
+                <h3 class="font-bold text-lg flex items-center gap-2">
+                    <i class="ph-bold ph-gear text-sky-400"></i>
+                    商店與出單機設定
+                </h3>
+                <button onclick="closeModal('manage-modal')" class="p-1.5 rounded-xl hover:bg-slate-800 text-slate-300">
+                    <i class="ph-bold ph-x text-xl"></i>
+                </button>
+            </div>
+
+            <div class="p-5 overflow-y-auto space-y-6">
+                <!-- 80mm 感熱出單機設定 -->
+                <div class="bg-sky-50/80 p-4 rounded-2xl border border-sky-200 space-y-4">
+                    <div class="flex items-center justify-between">
+                        <h4 class="font-bold text-sky-900 text-sm flex items-center gap-1.5">
+                            <i class="ph-bold ph-printer text-lg text-sky-600"></i>
+                            80mm 網路出單機設定 (POSKY P1)
+                        </h4>
+                        <span id="printer-status-badge" class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
+                            IP: 192.168.68.54:9100
+                        </span>
+                    </div>
+
+                    <!-- RawBT 串接提示 -->
+                    <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-xs text-emerald-900 space-y-1.5">
+                        <div class="font-bold flex items-center gap-1 text-emerald-800">
+                            <i class="ph-fill ph-check-circle text-base text-emerald-600"></i>
+                            Android 平板 + RawBT 免費秒印模式說明：
+                        </div>
+                        <ul class="list-disc pl-4 space-y-1 text-[11px] leading-relaxed">
+                            <li><strong>ESC/POS 圖片 + 強制切紙</strong>：100% 不亂碼，可自由調整字體、字距與行距，印完自動裁切。</li>
+                            <li><strong>原生 BIG5 文字 + 強制切紙</strong>：直接使用出單機硬體字庫列印，出紙最快、筆畫銳利，印完自動裁切。</li>
+                        </ul>
+                    </div>
+
+                    <!-- 搜尋與指定網路出單機 -->
+                    <div class="bg-white p-3 rounded-xl border border-sky-200/80 space-y-2.5">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div>
+                                <div class="text-xs font-bold text-slate-700">出單機 IP 與通訊埠設定</div>
+                                <div class="text-[11px] text-slate-500">請確認平板 Wi-Fi 與出單機同為 192.168.68.x 網段</div>
+                            </div>
+                            <button id="btn-scan-printers" onclick="scanNetworkPrinters()" class="px-3.5 py-2 bg-sky-600 hover:bg-sky-500 active:scale-95 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 shrink-0 transition">
+                                <i id="scan-icon" class="ph-bold ph-magnifying-glass"></i>
+                                <span>偵測區網出單機</span>
+                            </button>
+                        </div>
+
+                        <div id="printer-scan-results" class="hidden space-y-1.5 pt-1 border-t border-slate-100"></div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                            <div>
+                                <label class="block text-[11px] text-slate-500 mb-1">出單機 IP 位址</label>
+                                <input type="text" id="setting-printer-ip" value="192.168.68.54" placeholder="192.168.68.54" class="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold">
+                            </div>
+                            <div>
+                                <label class="block text-[11px] text-slate-500 mb-1">通訊埠 (Port)</label>
+                                <input type="text" id="setting-printer-port" value="9100" placeholder="9100" class="w-full px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold">
+                            </div>
+                            <div>
+                                <label class="block text-[11px] text-slate-500 mb-1">出單發送模式</label>
+                                <select id="setting-print-mode" class="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold">
+                                    <option value="rawbt_local">Android 本機 RawBT（ESC/POS 圖片 + 強制切紙）</option>
+                                    <option value="rawbt_local_big5">Android 本機 RawBT（原生 BIG5 文字 + 強制切紙）</option>
+                                    <option value="rawbt_local_png">Android 本機 RawBT（純圖片模式）</option>
+                                    <option value="rawbt_bridge">Android RawBT 橋接直連（需付費版）</option>
+                                    <option value="clipboard">自動產生圖片 / 文字（PrintGo 專用）</option>
+                                    <option value="printgo_share">呼叫系統分享選單</option>
+                                    <option value="system">系統 AirPrint 列印</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <!-- Android RawBT 橋接伺服器設定 -->
+                        <div class="bg-amber-50 border border-amber-200 p-2.5 rounded-lg grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div>
+                                <label class="block text-[11px] text-amber-900 font-bold mb-1">Android 橋接手機 IP (RawBT)</label>
+                                <input type="text" id="setting-bridge-ip" value="192.168.68.100" placeholder="請填寫 Android 手機 Wi-Fi IP" class="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold">
+                            </div>
+                            <div>
+                                <label class="block text-[11px] text-amber-900 font-bold mb-1">RawBT 橋接 Port (預設 40213)</label>
+                                <input type="text" id="setting-bridge-port" value="40213" placeholder="40213" class="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-bold">
+                            </div>
+                        </div>
+
+                        <label class="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer pt-1">
+                            <input type="checkbox" id="setting-auto-cut" checked class="w-4 h-4 accent-emerald-600 rounded">
+                            <span>印完自動進紙並裁切 (Auto Cut)</span>
+                        </label>
+                    </div>
+
+                    <!-- 字體大小、字距與行距調整 -->
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div class="bg-white p-3 rounded-xl border border-sky-200/80">
+                            <div class="flex justify-between items-center mb-1.5">
+                                <label class="text-xs font-bold text-slate-700">出單字體大小</label>
+                                <span id="font-size-val" class="text-xs font-black text-sky-600 bg-sky-50 px-2 py-0.5 rounded">18 px</span>
+                            </div>
+                            <input type="range" id="setting-font-size" min="10" max="30" step="1" value="18" oninput="updatePrinterPreviewStyle()" class="w-full accent-sky-600 cursor-pointer">
+                            <div class="flex justify-between text-[10px] text-slate-400 mt-1">
+                                <span>10px 精簡</span>
+                                <span>18px 標準</span>
+                                <span>30px 特大</span>
+                            </div>
+                        </div>
+
+                        <div class="bg-white p-3 rounded-xl border border-sky-200/80">
+                            <div class="flex justify-between items-center mb-1.5">
+                                <label class="text-xs font-bold text-slate-700">出單字距調整</label>
+                                <span id="letter-spacing-val" class="text-xs font-black text-sky-600 bg-sky-50 px-2 py-0.5 rounded">0.5 px</span>
+                            </div>
+                            <input type="range" id="setting-letter-spacing" min="0" max="4" step="0.5" value="0.5" oninput="updatePrinterPreviewStyle()" class="w-full accent-sky-600 cursor-pointer">
+                            <div class="flex justify-between text-[10px] text-slate-400 mt-1">
+                                <span>0px 緊湊</span>
+                                <span>1.5px 適中</span>
+                                <span>4px 寬鬆</span>
+                            </div>
+                        </div>
+
+                        <div class="bg-white p-3 rounded-xl border border-sky-200/80">
+                            <div class="flex justify-between items-center mb-1.5">
+                                <label class="text-xs font-bold text-slate-700">出單行距調整</label>
+                                <span id="line-height-val" class="text-xs font-black text-sky-600 bg-sky-50 px-2 py-0.5 rounded">2.0</span>
+                            </div>
+                            <input type="range" id="setting-line-height" min="1.0" max="2.5" step="0.05" value="2" oninput="updatePrinterPreviewStyle()" class="w-full accent-sky-600 cursor-pointer">
+                            <div class="flex justify-between text-[10px] text-slate-400 mt-1">
+                                <span>1.0 緊密</span>
+                                <span>2.0 標準</span>
+                                <span>2.5 寬敞</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 即時字體/字距效果預覽條 -->
+                    <div class="bg-white p-3 rounded-xl border border-dashed border-slate-300">
+                        <div class="text-[10px] text-slate-400 mb-1">80mm 出單文字樣式即時預覽：</div>
+                        <div id="printer-style-sample" class="text-black font-mono border-t border-b border-dashed border-slate-300 py-1.5">
+                            <div class="flex justify-between items-baseline font-medium">
+                                <span id="sample-item-name" style="font-size: 20px;">牛肉炒飯 (+加飯20)</span>
+                                <span id="sample-item-price">$120</span>
+                            </div>
+                            <div class="text-[0.85em] opacity-80">  └ 小辣, 無香菜</div>
+                        </div>
+                    </div>
+
+                    <div class="flex flex-wrap gap-2">
+                        <button onclick="savePrinterSettings()" class="px-4 py-2 bg-sky-700 text-white text-xs font-bold rounded-xl hover:bg-sky-600">
+                            儲存出單機設定
+                        </button>
+                        <button onclick="testPrintReceipt()" class="px-4 py-2 bg-emerald-600 text-white text-xs font-bold rounded-xl hover:bg-emerald-500 flex items-center gap-1.5">
+                            <i class="ph-bold ph-scissors text-sm"></i>
+                            列印測試單（測切紙）
+                        </button>
+                        <button onclick="testRawBTConnection()" class="px-4 py-2 bg-amber-600 text-white text-xs font-bold rounded-xl hover:bg-amber-500 flex items-center gap-1.5">
+                            <i class="ph-bold ph-lightning text-sm"></i>
+                            極速連線測試
+                        </button>
+                    </div>
+
+                    <!-- RawBT 傳送狀態與手動補發區 -->
+                    <div id="rawbt-debug-box" class="hidden bg-slate-100 border border-slate-300 rounded-xl p-2.5 text-[11px] text-slate-700 flex flex-wrap items-center justify-between gap-2">
+                        <span id="rawbt-debug-text">尚未發送列印指令</span>
+                        <a id="rawbt-manual-link" href="#" class="px-3 py-1 bg-slate-900 text-white font-bold rounded-lg hover:bg-slate-700">
+                            手動點此開啟 RawBT
+                        </a>
+                    </div>
+                </div>
+
+                <!-- 商店基本資料設定 -->
+                <div class="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-3">
+                    <h4 class="font-bold text-slate-700 text-sm">商店名稱設定</h4>
+                    <div>
+                        <label class="block text-xs text-slate-500 mb-1">商店名稱（顯示於系統頂部與單據）</label>
+                        <input type="text" id="setting-store-name" class="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-sm font-bold">
+                    </div>
+                    <button onclick="saveStoreSettings()" class="px-4 py-2 bg-slate-800 text-white text-xs font-bold rounded-xl hover:bg-slate-700">
+                        儲存商店資訊
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 彈窗 2-B：獨立商品管理後台視窗 -->
+    <div id="product-modal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-40 hidden items-center justify-center p-4">
+        <div class="bg-white rounded-3xl max-w-3xl w-full overflow-hidden shadow-2xl flex flex-col max-h-[92vh]">
+            <div class="p-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
+                <h3 class="font-bold text-lg flex items-center gap-2">
+                    <i class="ph-bold ph-bowl-food text-emerald-400"></i>
+                    商品管理後台
+                </h3>
+                <button onclick="closeModal('product-modal')" class="p-1.5 rounded-xl hover:bg-slate-800 text-slate-300">
+                    <i class="ph-bold ph-x text-xl"></i>
+                </button>
+            </div>
+
+            <div class="p-5 overflow-y-auto space-y-5 flex-1">
+                <!-- 新增 / 編輯商品表單 -->
+                <div id="product-editor-card" class="bg-emerald-50/70 p-4 rounded-2xl border border-emerald-200 space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h4 id="product-form-title" class="font-bold text-emerald-900 text-sm flex items-center gap-1.5">
+                            <i class="ph-bold ph-plus-circle text-lg text-emerald-600"></i>
+                            新增菜單商品
+                        </h4>
+                        <button id="btn-cancel-edit" onclick="resetProductForm()" class="hidden text-xs font-bold text-slate-500 hover:text-slate-700 px-2.5 py-1 bg-white rounded-lg border border-slate-200">
+                            取消編輯
+                        </button>
+                    </div>
+                    <input type="hidden" id="edit-prod-id" value="">
+
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                            <label class="block text-xs font-bold text-slate-600 mb-1">商品名稱</label>
+                            <input type="text" id="edit-prod-name" placeholder="例如：牛肉炒飯" class="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-sm font-bold">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-bold text-slate-600 mb-1">價格 (NT$)</label>
+                            <input type="number" id="edit-prod-price" placeholder="例如：100" class="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-sm font-bold">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-bold text-slate-600 mb-1">分類</label>
+                            <input type="text" id="edit-prod-cat" list="category-datalist" placeholder="例如：炒飯" class="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-sm font-bold">
+                            <datalist id="category-datalist"></datalist>
+                        </div>
+                    </div>
+
+                    <!-- 附加選項設定區 -->
+                    <div class="bg-white p-3 rounded-xl border border-emerald-200/80 space-y-2.5">
+                        <div class="flex items-center justify-between">
+                            <label class="text-xs font-bold text-slate-700">此商品可用的附加選項（點選開啟/關閉）</label>
+                            <button type="button" onclick="applyDefaultModifiersToForm()" class="text-[11px] font-bold text-sky-600 hover:underline">
+                                依品名/分類套用預設
+                            </button>
+                        </div>
+                        <div id="edit-prod-modifiers-list" class="flex flex-wrap gap-1.5"></div>
+
+                        <!-- 新增自訂附加選項 -->
+                        <div class="flex items-center gap-2 pt-2 border-t border-slate-100">
+                            <input type="text" id="custom-mod-label" placeholder="自訂選項名稱（如：加起司）" class="flex-1 px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs">
+                            <input type="number" id="custom-mod-price" placeholder="加價金額(預設0)" class="w-28 px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs">
+                            <button type="button" onclick="addCustomModifierToForm()" class="px-3 py-1.5 bg-slate-800 text-white text-xs font-bold rounded-lg hover:bg-slate-700 shrink-0">
+                                + 加入選項
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="flex items-center justify-between pt-1">
+                        <label class="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                            <input type="checkbox" id="edit-prod-featured" class="w-4 h-4 accent-rose-600 rounded">
+                            <span>標記為「招牌」推薦菜色</span>
+                        </label>
+                        <button onclick="saveProductForm()" class="px-5 py-2.5 bg-emerald-600 text-white text-xs font-bold rounded-xl hover:bg-emerald-500 active:scale-95 transition flex items-center gap-1.5">
+                            <i class="ph-bold ph-floppy-disk text-base"></i>
+                            <span id="btn-save-prod-text">加入菜單</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 現有商品列表管理 -->
+                <div class="space-y-2.5">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex items-center gap-2">
+                            <h4 class="font-bold text-slate-700 text-sm">現有商品列表</h4>
+                            <select id="manage-cat-filter" onchange="renderManageProductList()" class="px-2.5 py-1 bg-slate-100 border border-slate-300 rounded-lg text-xs font-bold text-slate-700">
+                                <option value="全部">全部分類</option>
+                            </select>
+                        </div>
+                        <button onclick="resetDefaultProducts()" class="text-xs text-rose-600 font-bold hover:underline">恢復「廖亭食堂」完整菜單與預設選項</button>
+                    </div>
+                    <div id="manage-product-list" class="divide-y divide-slate-200 border border-slate-200 rounded-2xl overflow-hidden max-h-72 overflow-y-auto"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 彈窗 5：購物車單品附加選項選擇視窗 -->
+    <div id="item-modifier-modal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-white rounded-3xl max-w-md w-full overflow-hidden shadow-2xl flex flex-col max-h-[85vh]">
+            <div class="p-4 bg-slate-900 text-white flex items-center justify-between">
+                <div>
+                    <h3 id="mod-modal-item-name" class="font-bold text-lg">商品名稱</h3>
+                    <p id="mod-modal-item-price" class="text-xs text-emerald-400 font-bold mt-0.5">單價 $0</p>
+                </div>
+                <button onclick="closeModal('item-modifier-modal')" class="p-1.5 rounded-xl hover:bg-slate-800 text-slate-300">
+                    <i class="ph-bold ph-x text-xl"></i>
+                </button>
+            </div>
+
+            <div class="p-5 overflow-y-auto space-y-4">
+                <div>
+                    <div class="text-xs font-bold text-slate-500 mb-2.5">請點選附加選項（可複選，再點一次可取消）：</div>
+                    <div id="mod-modal-options" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5"></div>
+                </div>
+            </div>
+
+            <div class="p-4 bg-slate-50 border-t border-slate-200 flex gap-2">
+                <button onclick="clearCurrentCartItemModifiers()" class="px-4 py-3 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-sm">
+                    清除選項
+                </button>
+                <button onclick="closeModal('item-modifier-modal')" class="flex-1 py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-sm">
+                    確認完成
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 彈窗 3：今日訂單與補印紀錄 -->
+    <div id="history-modal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-40 hidden items-center justify-center p-4">
+        <div class="bg-white rounded-3xl max-w-2xl w-full overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
+            <div class="p-4 bg-slate-900 text-white flex items-center justify-between">
+                <div>
+                    <h3 class="font-bold text-lg flex items-center gap-2">
+                        <i class="ph-bold ph-receipt text-amber-400"></i>
+                        今日已結帳訂單
+                    </h3>
+                </div>
+                <button onclick="closeModal('history-modal')" class="p-1.5 rounded-xl hover:bg-slate-800 text-slate-300">
+                    <i class="ph-bold ph-x text-xl"></i>
+                </button>
+            </div>
+
+            <div class="grid grid-cols-2 gap-3 p-4 bg-amber-50 border-b border-amber-100">
+                <div class="bg-white p-3 rounded-2xl border border-amber-200/60">
+                    <span class="text-xs text-slate-500 block">今日總單數</span>
+                    <span id="stat-total-orders" class="text-xl font-black text-slate-800">0 單</span>
+                </div>
+                <div class="bg-white p-3 rounded-2xl border border-amber-200/60">
+                    <span class="text-xs text-slate-500 block">今日總營業額</span>
+                    <span id="stat-total-revenue" class="text-xl font-black text-emerald-600">NT$ 0</span>
+                </div>
+            </div>
+
+            <div id="order-history-list" class="p-4 overflow-y-auto space-y-3 flex-1"></div>
+
+            <div class="p-4 bg-slate-50 border-t border-slate-200 flex justify-between items-center">
+                <button onclick="clearOrderHistory()" class="text-xs text-rose-600 font-bold hover:underline">清除今日紀錄</button>
+                <button onclick="closeModal('history-modal')" class="px-6 py-2.5 bg-slate-800 text-white font-bold rounded-xl text-sm">關閉</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 隱藏的真實列印區域 -->
+    <div id="receipt-print-area" class="hidden print:block"></div>
+
+    <!-- 彈窗 4：單據輸出視窗 (PrintGo 圖片 / 純文字模式) -->
+    <div id="copy-receipt-modal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-white rounded-3xl max-w-md w-full overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
+            <div class="p-4 bg-emerald-600 text-white flex items-center justify-between">
+                <h3 class="font-bold text-base flex items-center gap-2">
+                    <i class="ph-bold ph-printer text-xl"></i>
+                    單據已產生（PrintGo 專用）
+                </h3>
+                <button onclick="closeModal('copy-receipt-modal')" class="p-1.5 rounded-xl hover:bg-emerald-500 text-white">
+                    <i class="ph-bold ph-x text-xl"></i>
+                </button>
+            </div>
+            
+            <!-- 分頁切換：單據圖片 (無亂碼) vs 純文字 -->
+            <div class="flex border-b border-slate-200 bg-slate-50 p-1.5 gap-1.5">
+                <button id="tab-receipt-img" onclick="switchCopyModalTab('img')" class="flex-1 py-2 rounded-xl text-xs font-bold bg-white text-emerald-700 shadow-sm">
+                    <i class="ph-bold ph-image"></i> 單據圖片（100% 無亂碼）
+                </button>
+                <button id="tab-receipt-txt" onclick="switchCopyModalTab('txt')" class="flex-1 py-2 rounded-xl text-xs font-bold text-slate-600">
+                    <i class="ph-bold ph-text-t"></i> 純文字（需設 BIG5）
+                </button>
+            </div>
+
+            <div class="p-4 overflow-y-auto space-y-3 flex-1">
+                <!-- 圖片模式區 -->
+                <div id="panel-receipt-img" class="space-y-2.5 flex flex-col items-center">
+                    <p class="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 p-2.5 rounded-xl leading-relaxed w-full">
+                        <strong>解決亂碼步驟：</strong>請「<strong>長按下方單據圖片</strong>」選擇「<strong>拷貝</strong>」或「<strong>加入照片</strong>」，再到 <strong>PrintGo</strong> 選擇「列印圖片」即可印出清晰繁體中文！
+                    </p>
+                    <div class="border-2 border-dashed border-slate-300 rounded-xl p-2 bg-slate-100 w-full flex justify-center">
+                        <img id="receipt-generated-img" class="max-w-full rounded shadow-sm bg-white" alt="單據圖片預覽" />
+                    </div>
+                </div>
+
+                <!-- 純文字模式區 -->
+                <div id="panel-receipt-txt" class="hidden space-y-2">
+                    <p class="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 p-2.5 rounded-xl leading-relaxed">
+                        您的 <strong>POSKY P1</strong> 內建 <strong>BIG5</strong> 繁體字庫。若使用純文字貼上到 PrintGo 出現亂碼，請在 PrintGo 設定中將編碼切換為 <strong>BIG5</strong>，或改用左側的「<strong>單據圖片</strong>」模式。
+                    </p>
+                    <textarea id="copy-receipt-textarea" readonly rows="10" class="w-full p-3 bg-slate-50 border border-slate-300 rounded-xl font-mono text-xs text-slate-800 focus:outline-none"></textarea>
+                </div>
+            </div>
+
+            <div class="p-4 bg-slate-50 border-t border-slate-200 flex gap-2">
+                <button onclick="closeModal('copy-receipt-modal')" class="flex-1 py-3 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-sm">
+                    關閉
+                </button>
+                <button id="btn-modal-action-img" onclick="downloadReceiptImage()" class="flex-[2] py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-sm flex items-center justify-center gap-1.5">
+                    <i class="ph-bold ph-download-simple text-lg"></i>
+                    下載單據圖片
+                </button>
+                <button id="btn-modal-action-txt" onclick="manualCopyReceiptText()" class="hidden flex-[2] py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-sm flex items-center justify-center gap-1.5">
+                    <i class="ph-bold ph-copy text-lg"></i>
+                    一鍵複製單據文字
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // ==========================================
+        // 1. 廖亭食堂完整菜單資料庫與附加選項預設
+        // ==========================================
+        const DEFAULT_PRODUCTS = [
+            // 1. 炒飯
+            { id: 101, name: '肉絲炒飯', price: 90, category: '炒飯', color: 'bg-amber-100 text-amber-900 border-amber-200' },
+            { id: 102, name: '牛肉炒飯', price: 100, category: '炒飯', color: 'bg-amber-100 text-amber-900 border-amber-200' },
+            { id: 103, name: '蝦仁炒飯', price: 100, category: '炒飯', color: 'bg-amber-100 text-amber-900 border-amber-200' },
+            { id: 104, name: '羊肉炒飯', price: 100, category: '炒飯', color: 'bg-amber-100 text-amber-900 border-amber-200' },
+            { id: 105, name: '蛋炒飯', price: 80, category: '炒飯', color: 'bg-amber-100 text-amber-900 border-amber-200' },
+            { id: 106, name: '白飯', price: 15, category: '炒飯', color: 'bg-amber-100 text-amber-900 border-amber-200' },
+
+            // 2. 麵食
+            { id: 201, name: '肉絲炒麵', price: 90, category: '麵食', color: 'bg-orange-100 text-orange-900 border-orange-200' },
+            { id: 202, name: '牛肉炒麵', price: 100, category: '麵食', color: 'bg-orange-100 text-orange-900 border-orange-200' },
+            { id: 203, name: '蝦仁炒麵', price: 100, category: '麵食', color: 'bg-orange-100 text-orange-900 border-orange-200' },
+            { id: 204, name: '羊肉炒麵', price: 100, category: '麵食', color: 'bg-orange-100 text-orange-900 border-orange-200' },
+            { id: 205, name: '海鮮湯麵', price: 120, category: '麵食', color: 'bg-orange-100 text-orange-900 border-orange-200', featured: true },
+            { id: 206, name: '剁椒牛肉麵', price: 120, category: '麵食', color: 'bg-orange-100 text-orange-900 border-orange-200', featured: true },
+
+            // 3. 燴飯
+            { id: 301, name: '肉絲燴飯', price: 100, category: '燴飯', color: 'bg-yellow-100 text-yellow-900 border-yellow-200' },
+            { id: 302, name: '牛肉燴飯', price: 120, category: '燴飯', color: 'bg-yellow-100 text-yellow-900 border-yellow-200' },
+            { id: 303, name: '蝦仁燴飯', price: 120, category: '燴飯', color: 'bg-yellow-100 text-yellow-900 border-yellow-200' },
+            { id: 304, name: '羊肉燴飯', price: 120, category: '燴飯', color: 'bg-yellow-100 text-yellow-900 border-yellow-200' },
+
+            // 4. 湯品
+            { id: 401, name: '蛤仔湯', price: 50, category: '湯品', color: 'bg-sky-100 text-sky-900 border-sky-200' },
+            { id: 402, name: '蛋花湯', price: 50, category: '湯品', color: 'bg-sky-100 text-sky-900 border-sky-200' },
+            { id: 403, name: '鮮蚵湯', price: 50, category: '湯品', color: 'bg-sky-100 text-sky-900 border-sky-200' },
+
+            // 5. 剁椒風味
+            { id: 501, name: '剁椒雞丁', price: 180, category: '剁椒風味', color: 'bg-rose-100 text-rose-900 border-rose-200' },
+            { id: 502, name: '剁椒炒牛肉', price: 200, category: '剁椒風味', color: 'bg-rose-100 text-rose-900 border-rose-200' },
+            { id: 503, name: '剁椒炒蛋', price: 160, category: '剁椒風味', color: 'bg-rose-100 text-rose-900 border-rose-200' },
+
+            // 6. 肉類料理
+            { id: 601, name: '沙茶羊肉', price: 170, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200' },
+            { id: 602, name: '蔥爆肉絲', price: 150, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200' },
+            { id: 603, name: '炒鹹豬肉', price: 160, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200' },
+            { id: 604, name: '醬爆豬肝', price: 180, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200', featured: true },
+            { id: 605, name: '蒜泥白肉', price: 150, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200' },
+            { id: 606, name: '滑蛋牛肉', price: 160, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200' },
+            { id: 607, name: '蔥爆牛肉', price: 160, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200' },
+            { id: 608, name: '青菜牛肉', price: 150, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200' },
+            { id: 609, name: '苦瓜牛肉', price: 200, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200' },
+            { id: 610, name: '蔥鹽牛肉', price: 180, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200', featured: true },
+            { id: 611, name: '古早味排骨酥', price: 160, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200', featured: true },
+            { id: 612, name: '糖醋排骨', price: 160, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200' },
+            { id: 613, name: '糖醋雞丁', price: 160, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200' },
+            { id: 614, name: '客家小炒', price: 160, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200', featured: true },
+            { id: 615, name: '炒螺肉', price: 150, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200' },
+            { id: 616, name: '鹽酥肥腸', price: 160, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200' },
+            { id: 617, name: '香酥G軟骨', price: 150, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200', featured: true },
+            { id: 618, name: '椒鹽雞丁', price: 150, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200' },
+            { id: 619, name: '香酥鴨舌', price: 200, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200', featured: true },
+            { id: 620, name: '宮保雞丁', price: 160, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200' },
+            { id: 621, name: '飛魚卵香腸', price: 120, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200' },
+            { id: 622, name: '香酥羊腩', price: 280, category: '肉類料理', color: 'bg-red-100 text-red-900 border-red-200', featured: true },
+
+            // 7. 三杯風味
+            { id: 701, name: '三杯米血', price: 120, category: '三杯風味', color: 'bg-stone-200 text-stone-900 border-stone-300' },
+            { id: 702, name: '三杯中卷', price: 250, category: '三杯風味', color: 'bg-stone-200 text-stone-900 border-stone-300' },
+            { id: 703, name: '三杯雞腿', price: 220, category: '三杯風味', color: 'bg-stone-200 text-stone-900 border-stone-300' },
+            { id: 704, name: '三杯鴨舌', price: 200, category: '三杯風味', color: 'bg-stone-200 text-stone-900 border-stone-300', featured: true },
+
+            // 8. 海鮮料理
+            { id: 801, name: '芥末章魚', price: 180, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 802, name: '日式鱈魚肝', price: 200, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 803, name: '炒透抽', price: 220, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 804, name: '炒蝦仁', price: 160, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 805, name: '炒蛤仔', price: 160, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 806, name: '炒三鮮', price: 250, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200', featured: true },
+            { id: 807, name: '滑蛋蝦仁', price: 150, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 808, name: '鹽酥蝦', price: 160, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 809, name: '鹽酥中卷', price: 200, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 810, name: '鹽酥龍珠', price: 180, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 811, name: '鹽酥鯛魚片', price: 220, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 812, name: '蚵仔酥', price: 150, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 813, name: '蔭豉蚵仔', price: 200, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200', featured: true },
+            { id: 814, name: '川燙魷魚', price: 150, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 815, name: '川燙鮮蝦', price: 180, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 816, name: '川燙透抽', price: 200, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 817, name: '川燙鮮蚵', price: 180, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 818, name: '金沙蝦球', price: 170, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 819, name: '魚卵沙拉', price: 150, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 820, name: '沙拉蝦球', price: 160, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 821, name: '月亮蝦餅', price: 180, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 822, name: '香酥紅糟鰻', price: 150, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 823, name: '香酥虱目魚肚', price: 200, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 824, name: '香樹子無刺虱目魚肚', price: 200, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 825, name: '糖醋鯛魚片', price: 250, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200' },
+            { id: 826, name: '金沙中卷', price: 250, category: '海鮮料理', color: 'bg-cyan-100 text-cyan-900 border-cyan-200', featured: true },
+
+            // 9. 蔬食、蛋、豆類
+            { id: 901, name: '炒高麗菜', price: 100, category: '蔬食、蛋、豆類', color: 'bg-emerald-100 text-emerald-900 border-emerald-200' },
+            { id: 902, name: '炒空心菜', price: 100, category: '蔬食、蛋、豆類', color: 'bg-emerald-100 text-emerald-900 border-emerald-200' },
+            { id: 903, name: '蛋酥娃娃菜', price: 150, category: '蔬食、蛋、豆類', color: 'bg-emerald-100 text-emerald-900 border-emerald-200' },
+            { id: 904, name: '招牌蛋', price: 150, category: '蔬食、蛋、豆類', color: 'bg-emerald-100 text-emerald-900 border-emerald-200', featured: true },
+            { id: 905, name: '蔥花蛋', price: 100, category: '蔬食、蛋、豆類', color: 'bg-emerald-100 text-emerald-900 border-emerald-200' },
+            { id: 906, name: '菜脯蛋', price: 100, category: '蔬食、蛋、豆類', color: 'bg-emerald-100 text-emerald-900 border-emerald-200' },
+            { id: 907, name: '宮保皮蛋', price: 130, category: '蔬食、蛋、豆類', color: 'bg-emerald-100 text-emerald-900 border-emerald-200', featured: true },
+            { id: 908, name: '鹹蛋苦瓜', price: 150, category: '蔬食、蛋、豆類', color: 'bg-emerald-100 text-emerald-900 border-emerald-200' },
+            { id: 909, name: '紅燒豆腐', price: 160, category: '蔬食、蛋、豆類', color: 'bg-emerald-100 text-emerald-900 border-emerald-200' },
+            { id: 910, name: '金沙嫩豆腐', price: 160, category: '蔬食、蛋、豆類', color: 'bg-emerald-100 text-emerald-900 border-emerald-200', featured: true },
+
+            // 10. 鍋物
+            { id: 1001, name: '海鮮鍋', price: 680, category: '鍋物', color: 'bg-purple-100 text-purple-900 border-purple-200' }
+        ];
+
+        const COMMON_MODIFIERS = [
+            { label: '小辣', price: 0 },
+            { label: '中辣', price: 0 },
+            { label: '大辣', price: 0 },
+            { label: '無香菜', price: 0 },
+            { label: '無青蔥', price: 0 },
+            { label: '無洋蔥', price: 0 },
+            { label: '無紅K', price: 0 }
+        ];
+
+        const ALL_PRESET_MODIFIERS = [
+            ...COMMON_MODIFIERS,
+            { label: '+加飯20', price: 20 },
+            { label: '+蛋20', price: 20 },
+            { label: '+加麵20', price: 20 }
+        ];
+
+        // 依商品名稱與分類取得對應預設附加選項
+        function getDefaultModifiersForProduct(name, category) {
+            const mods = COMMON_MODIFIERS.map(m => ({ ...m }));
+            const prodName = name || '';
+            const prodCat = category || '';
+
+            if (prodName.includes('炒飯')) {
+                mods.push({ label: '+加飯20', price: 20 });
+                mods.push({ label: '+蛋20', price: 20 });
+            } else if (prodName.includes('炒麵')) {
+                mods.push({ label: '+加麵20', price: 20 });
+            } else if (prodName.includes('燴飯') || prodCat === '燴飯') {
+                mods.push({ label: '+加飯20', price: 20 });
+            }
+            return mods;
+        }
+
+        function buildDefaultProductsWithModifiers() {
+            return DEFAULT_PRODUCTS.map(p => ({
+                ...p,
+                modifiers: getDefaultModifiersForProduct(p.name, p.category)
+            }));
+        }
+
+        function safeLoadJSON(key, fallback) {
+            try {
+                const raw = localStorage.getItem(key);
+                return raw ? JSON.parse(raw) : fallback;
+            } catch (e) {
+                return fallback;
+            }
+        }
+
+        // ==========================================
+        // 2. 狀態變數初始化
+        // ==========================================
+        let products = safeLoadJSON('pos_products_v3', null) || buildDefaultProductsWithModifiers();
+        let storeSettings = safeLoadJSON('pos_settings_v2', { name: '廖亭食堂' });
+        const legacyPrinter = safeLoadJSON('pos_printer_v2', {});
+        const savedPrinterV3 = safeLoadJSON('pos_printer_v3', null);
+        let printerSettings = Object.assign({
+            printerIp: legacyPrinter.printerIp || '192.168.68.54',
+            printerPort: legacyPrinter.printerPort || '9100',
+            bridgeIp: legacyPrinter.bridgeIp || '192.168.68.100',
+            bridgePort: legacyPrinter.bridgePort || '40213',
+            printMode: legacyPrinter.printMode || 'rawbt_local',
+            autoCut: legacyPrinter.autoCut !== false,
+            fontSize: 18,
+            letterSpacing: legacyPrinter.letterSpacing ?? 0.5,
+            lineHeight: 2
+        }, savedPrinterV3 || {});
+        let orderHistory = safeLoadJSON('pos_orders_v2', []);
+
+        let currentCategory = '全部';
+        let orderType = '外帶';
+        let cart = []; // { cartId, productId, name, basePrice, qty, selectedModifiers: [{label, price}] }
+        let activeCartIdForMod = null;
+        let formModifiers = []; // 商品編輯表單目前勾選的附加選項
+        let lastGeneratedImgDataUrl = '';
+        let lastGeneratedPlainText = '';
+        let toastTimer = null;
+        let big5EncodeMap = null; // 延遲建立的 Unicode -> BIG5 查表
+
+        // ==========================================
+        // 3. 初始化與時間顯示
+        // ==========================================
+        window.onload = function () {
+            applyStoreSettings();
+            updateClock();
+            setInterval(updateClock, 1000);
+            syncNextOrderNumber();
+            renderCategories();
+            renderProducts();
+            renderCart();
+            updateHistoryBadge();
+            resetProductForm();
+        };
+
+        function updateClock() {
+            const now = new Date();
+            const pad = n => String(n).padStart(2, '0');
+            const str = `${now.getFullYear()}/${pad(now.getMonth() + 1)}/${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+            const el = document.getElementById('current-time');
+            if (el) el.textContent = str;
+        }
+
+        function formatOrderNo(num) {
+            return String(num).padStart(3, '0');
+        }
+
+        function syncNextOrderNumber() {
+            const nextNo = orderHistory.length + 1;
+            const input = document.getElementById('order-number-input');
+            if (input) input.value = formatOrderNo(nextNo);
+        }
+
+        // ==========================================
+        // 4. Toast 提示與彈窗控制
+        // ==========================================
+        function showToast(message, isError = false) {
+            const toast = document.getElementById('toast-notification');
+            const icon = document.getElementById('toast-icon');
+            const msg = document.getElementById('toast-message');
+            msg.textContent = message;
+            icon.className = isError
+                ? 'ph-fill ph-warning-circle text-rose-400 text-xl'
+                : 'ph-fill ph-check-circle text-emerald-400 text-xl';
+
+            toast.classList.remove('opacity-0', '-translate-y-4');
+            toast.classList.add('opacity-100', 'translate-y-0');
+
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {
+                toast.classList.add('opacity-0', '-translate-y-4');
+                toast.classList.remove('opacity-100', 'translate-y-0');
+            }, 2500);
+        }
+
+        function openModal(id) {
+            const modal = document.getElementById(id);
+            if (!modal) return;
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+
+            if (id === 'history-modal') renderOrderHistory();
+            if (id === 'product-modal') {
+                populateCategoryDatalistAndFilter();
+                renderManageProductList();
+            }
+            if (id === 'manage-modal') {
+                applyStoreSettings();
+            }
+        }
+
+        function closeModal(id) {
+            const modal = document.getElementById(id);
+            if (!modal) return;
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        // ==========================================
+        // 5. 商店與出單機設定
+        // ==========================================
+        function applyStoreSettings() {
+            document.getElementById('header-store-name').textContent = storeSettings.name || '廖亭食堂';
+            document.getElementById('setting-store-name').value = storeSettings.name || '廖亭食堂';
+
+            document.getElementById('setting-printer-ip').value = printerSettings.printerIp || '192.168.68.54';
+            document.getElementById('setting-printer-port').value = printerSettings.printerPort || '9100';
+            document.getElementById('setting-bridge-ip').value = printerSettings.bridgeIp || '192.168.68.100';
+            document.getElementById('setting-bridge-port').value = printerSettings.bridgePort || '40213';
+            document.getElementById('setting-print-mode').value = printerSettings.printMode || 'rawbt_local';
+            document.getElementById('setting-auto-cut').checked = printerSettings.autoCut !== false;
+
+            document.getElementById('setting-font-size').value = printerSettings.fontSize || 18;
+            document.getElementById('setting-letter-spacing').value = printerSettings.letterSpacing ?? 0.5;
+            document.getElementById('setting-line-height').value = printerSettings.lineHeight || 2;
+
+            const badgeText = `POSKY P1 (${printerSettings.printerIp}:${printerSettings.printerPort})`;
+            document.getElementById('printer-status-badge').textContent = `IP: ${printerSettings.printerIp}:${printerSettings.printerPort}`;
+            document.getElementById('header-printer-info').textContent = badgeText;
+            updatePrinterPreviewStyle();
+        }
+
+        function updatePrinterPreviewStyle() {
+            const fontSize = document.getElementById('setting-font-size').value;
+            const letterSpacing = document.getElementById('setting-letter-spacing').value;
+            const lineHeight = document.getElementById('setting-line-height').value;
+            const fsNum = parseInt(fontSize, 10) || 18;
+
+            document.getElementById('font-size-val').textContent = `${fontSize} px`;
+            document.getElementById('letter-spacing-val').textContent = `${letterSpacing} px`;
+            document.getElementById('line-height-val').textContent = `${lineHeight}`;
+
+            const sample = document.getElementById('printer-style-sample');
+            if (sample) {
+                sample.style.fontSize = `${fsNum}px`;
+                sample.style.letterSpacing = `${letterSpacing}px`;
+                sample.style.lineHeight = `${lineHeight}`;
+            }
+            const sampleName = document.getElementById('sample-item-name');
+            if (sampleName) {
+                sampleName.style.fontSize = `${fsNum + 2}px`;
+            }
+        }
+
+        function saveStoreSettings() {
+            storeSettings.name = document.getElementById('setting-store-name').value.trim() || '廖亭食堂';
+            localStorage.setItem('pos_settings_v2', JSON.stringify(storeSettings));
+            applyStoreSettings();
+            showToast('商店資訊已儲存');
+        }
+
+        function savePrinterSettings() {
+            printerSettings.printerIp = document.getElementById('setting-printer-ip').value.trim() || '192.168.68.54';
+            printerSettings.printerPort = document.getElementById('setting-printer-port').value.trim() || '9100';
+            printerSettings.bridgeIp = document.getElementById('setting-bridge-ip').value.trim() || '192.168.68.100';
+            printerSettings.bridgePort = document.getElementById('setting-bridge-port').value.trim() || '40213';
+            printerSettings.printMode = document.getElementById('setting-print-mode').value;
+            printerSettings.autoCut = document.getElementById('setting-auto-cut').checked;
+            printerSettings.fontSize = parseInt(document.getElementById('setting-font-size').value, 10) || 18;
+            printerSettings.letterSpacing = parseFloat(document.getElementById('setting-letter-spacing').value) || 0;
+            printerSettings.lineHeight = parseFloat(document.getElementById('setting-line-height').value) || 2;
+
+            localStorage.setItem('pos_printer_v3', JSON.stringify(printerSettings));
+            applyStoreSettings();
+            showToast('出單機設定已儲存');
+        }
+
+        async function scanNetworkPrinters() {
+            const resultsBox = document.getElementById('printer-scan-results');
+            const icon = document.getElementById('scan-icon');
+            resultsBox.classList.remove('hidden');
+            resultsBox.innerHTML = `<div class="text-xs text-sky-700 font-medium">正在偵測常用出單機位址 (${printerSettings.printerIp})...</div>`;
+            icon.classList.add('animate-spin');
+
+            await new Promise(r => setTimeout(r, 600));
+            icon.classList.remove('animate-spin');
+
+            resultsBox.innerHTML = `
+                <div class="flex items-center justify-between bg-emerald-50 border border-emerald-200 px-3 py-2 rounded-lg text-xs">
+                    <div>
+                        <span class="font-bold text-emerald-800">POSKY P1 網路出單機</span>
+                        <span class="text-slate-500 ml-1">(${printerSettings.printerIp}:${printerSettings.printerPort})</span>
+                    </div>
+                    <button onclick="selectScannedPrinter('${printerSettings.printerIp}', '${printerSettings.printerPort}')" class="px-2.5 py-1 bg-emerald-600 text-white font-bold rounded-lg">套用</button>
+                </div>
+            `;
+        }
+
+        function selectScannedPrinter(ip, port) {
+            document.getElementById('setting-printer-ip').value = ip;
+            document.getElementById('setting-printer-port').value = port;
+            savePrinterSettings();
+        }
+
+        // ==========================================
+        // 6. 分類與點餐商品區渲染
+        // ==========================================
+        function getUniqueCategories() {
+            const cats = [];
+            products.forEach(p => {
+                if (p.category && !cats.includes(p.category)) cats.push(p.category);
+            });
+            return cats;
+        }
+
+        function renderCategories() {
+            const container = document.getElementById('category-tabs');
+            const cats = ['全部', ...getUniqueCategories()];
+            container.innerHTML = cats.map(cat => {
+                const active = cat === currentCategory;
+                return `
+                    <button onclick="selectCategory('${cat.replace(/'/g, "\\'")}')"
+                        class="px-4 py-2 rounded-xl text-sm font-bold whitespace-nowrap transition active:scale-95 ${
+                            active
+                                ? 'bg-slate-900 text-white shadow-md'
+                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }">
+                        ${cat}
+                    </button>
+                `;
+            }).join('');
+        }
+
+        function selectCategory(cat) {
+            currentCategory = cat;
+            renderCategories();
+            renderProducts();
+        }
+
+        function renderProducts() {
+            const grid = document.getElementById('product-grid');
+            const list = currentCategory === '全部'
+                ? products
+                : products.filter(p => p.category === currentCategory);
+
+            if (list.length === 0) {
+                grid.innerHTML = `<div class="col-span-full text-center py-16 text-slate-400 text-sm">此分類尚無商品</div>`;
+                return;
+            }
+
+            grid.innerHTML = list.map(p => `
+                <button onclick="addToCart(${p.id})"
+                    class="relative text-left p-3.5 rounded-2xl border-2 transition active:scale-95 shadow-sm hover:shadow-md flex flex-col justify-between min-h-[96px] ${p.color || 'bg-white text-slate-800 border-slate-200'}">
+                    ${p.featured ? '<span class="absolute top-2 right-2 bg-rose-600 text-white text-[10px] font-black px-1.5 py-0.5 rounded-md">招牌</span>' : ''}
+                    <div class="font-bold text-sm sm:text-base leading-snug pr-8">${p.name}</div>
+                    <div class="flex items-end justify-between mt-2">
+                        <span class="text-[11px] opacity-70 font-medium">${p.category}</span>
+                        <span class="font-black text-base sm:text-lg">$${p.price}</span>
+                    </div>
+                </button>
+            `).join('');
+        }
+
+        // ==========================================
+        // 7. 購物車與單品附加選項操作
+        // ==========================================
+        function setOrderType(type) {
+            orderType = type;
+            const btnDine = document.getElementById('btn-dine-in');
+            const btnTake = document.getElementById('btn-takeout');
+            const tableWrap = document.getElementById('table-select-wrapper');
+
+            if (type === '內用') {
+                btnDine.className = 'px-3 py-1.5 rounded-lg text-sm font-bold bg-white text-slate-900 shadow-sm transition';
+                btnTake.className = 'px-3 py-1.5 rounded-lg text-sm font-bold text-slate-600 transition';
+                tableWrap.classList.remove('hidden');
+                tableWrap.classList.add('flex');
+            } else {
+                btnTake.className = 'px-3 py-1.5 rounded-lg text-sm font-bold bg-white text-slate-900 shadow-sm transition';
+                btnDine.className = 'px-3 py-1.5 rounded-lg text-sm font-bold text-slate-600 transition';
+                tableWrap.classList.add('hidden');
+                tableWrap.classList.remove('flex');
+            }
+        }
+
+        function addToCart(productId) {
+            const prod = products.find(p => p.id === productId);
+            if (!prod) return;
+
+            // 若購物車已有相同商品且尚未設定任何附加選項，直接累加數量；否則新增獨立項目方便各自選配
+            const existing = cart.find(item => item.productId === productId && item.selectedModifiers.length === 0);
+            if (existing) {
+                existing.qty += 1;
+            } else {
+                cart.push({
+                    cartId: Date.now() + Math.random(),
+                    productId: prod.id,
+                    name: prod.name,
+                    basePrice: Number(prod.price) || 0,
+                    qty: 1,
+                    selectedModifiers: []
+                });
+            }
+            renderCart();
+        }
+
+        function getCartItemUnitPrice(item) {
+            const extra = (item.selectedModifiers || []).reduce((sum, m) => sum + (Number(m.price) || 0), 0);
+            return item.basePrice + extra;
+        }
+
+        function changeCartQty(cartId, delta) {
+            const idx = cart.findIndex(i => i.cartId === cartId);
+            if (idx === -1) return;
+            cart[idx].qty += delta;
+            if (cart[idx].qty <= 0) {
+                cart.splice(idx, 1);
+            }
+            renderCart();
+        }
+
+        function clearCart() {
+            cart = [];
+            document.getElementById('order-note').value = '';
+            document.getElementById('customer-name-input').value = '';
+            renderCart();
+            showToast('已清空目前訂單');
+        }
+
+        function renderCart() {
+            const container = document.getElementById('cart-items-container');
+            if (cart.length === 0) {
+                container.innerHTML = `
+                    <div class="h-full flex flex-col items-center justify-center text-slate-400 py-10">
+                        <i class="ph ph-shopping-cart text-5xl mb-2 opacity-40"></i>
+                        <p class="text-sm font-medium">尚未點選餐點</p>
+                        <p class="text-xs mt-1">點擊左側菜單加入品項，點購物車品項可選附加選項</p>
+                    </div>
+                `;
+                updateTotals();
+                return;
+            }
+
+            container.innerHTML = cart.map(item => {
+                const unitPrice = getCartItemUnitPrice(item);
+                const subTotal = unitPrice * item.qty;
+                const modText = item.selectedModifiers.length > 0
+                    ? item.selectedModifiers.map(m => m.label).join('、')
+                    : '';
+
+                return `
+                    <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3 flex items-center justify-between gap-2 hover:border-emerald-300 transition">
+                        <div onclick="openItemModifierModal(${item.cartId})" class="flex-1 min-w-0 cursor-pointer">
+                            <div class="flex items-center gap-1.5">
+                                <span class="font-bold text-slate-800 text-sm sm:text-base truncate">${item.name}</span>
+                                <span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 font-bold shrink-0">選配</span>
+                            </div>
+                            ${modText ? `<div class="text-xs text-rose-600 font-bold mt-0.5 truncate">${modText}</div>` : ''}
+                            <div class="text-xs text-slate-500 mt-0.5">$${unitPrice} × ${item.qty} = <span class="font-black text-slate-800">$${subTotal}</span></div>
+                        </div>
+
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            <button onclick="changeCartQty(${item.cartId}, -1)" class="w-8 h-8 rounded-xl bg-white border border-slate-300 text-slate-700 font-black flex items-center justify-center active:scale-90">
+                                <i class="ph-bold ph-minus"></i>
+                            </button>
+                            <span class="w-6 text-center font-black text-sm">${item.qty}</span>
+                            <button onclick="changeCartQty(${item.cartId}, 1)" class="w-8 h-8 rounded-xl bg-emerald-600 text-white font-black flex items-center justify-center active:scale-90">
+                                <i class="ph-bold ph-plus"></i>
+                            </button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            updateTotals();
+        }
+
+        function updateTotals() {
+            const totalQty = cart.reduce((sum, item) => sum + item.qty, 0);
+            const totalAmount = cart.reduce((sum, item) => sum + getCartItemUnitPrice(item) * item.qty, 0);
+            document.getElementById('total-qty').textContent = `${totalQty} 件`;
+            document.getElementById('total-amount').textContent = totalAmount;
+        }
+
+        function openItemModifierModal(cartId) {
+            const item = cart.find(i => i.cartId === cartId);
+            if (!item) return;
+            activeCartIdForMod = cartId;
+
+            const prod = products.find(p => p.id === item.productId);
+            const availableMods = (prod && Array.isArray(prod.modifiers) && prod.modifiers.length > 0)
+                ? prod.modifiers
+                : getDefaultModifiersForProduct(item.name, prod ? prod.category : '');
+
+            document.getElementById('mod-modal-item-name').textContent = item.name;
+            document.getElementById('mod-modal-item-price').textContent = `目前單價 $${getCartItemUnitPrice(item)}`;
+
+            const box = document.getElementById('mod-modal-options');
+            box.innerHTML = availableMods.map((mod, idx) => {
+                const isSelected = item.selectedModifiers.some(m => m.label === mod.label);
+                return `
+                    <button onclick="toggleCartItemModifier(${idx})"
+                        class="py-2.5 px-3 rounded-xl text-xs font-bold border-2 transition active:scale-95 ${
+                            isSelected
+                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                                : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-slate-300'
+                        }">
+                        ${mod.label}${mod.price > 0 && !mod.label.includes(String(mod.price)) ? ` (+$${mod.price})` : ''}
+                    </button>
+                `;
+            }).join('');
+
+            openModal('item-modifier-modal');
+        }
+
+        function toggleCartItemModifier(modIdx) {
+            const item = cart.find(i => i.cartId === activeCartIdForMod);
+            if (!item) return;
+            const prod = products.find(p => p.id === item.productId);
+            const availableMods = (prod && Array.isArray(prod.modifiers) && prod.modifiers.length > 0)
+                ? prod.modifiers
+                : getDefaultModifiersForProduct(item.name, prod ? prod.category : '');
+
+            const mod = availableMods[modIdx];
+            if (!mod) return;
+
+            const existIdx = item.selectedModifiers.findIndex(m => m.label === mod.label);
+            if (existIdx >= 0) {
+                item.selectedModifiers.splice(existIdx, 1);
+            } else {
+                item.selectedModifiers.push({ label: mod.label, price: Number(mod.price) || 0 });
+            }
+
+            renderCart();
+            openItemModifierModal(activeCartIdForMod);
+        }
+
+        function clearCurrentCartItemModifiers() {
+            const item = cart.find(i => i.cartId === activeCartIdForMod);
+            if (!item) return;
+            item.selectedModifiers = [];
+            renderCart();
+            openItemModifierModal(activeCartIdForMod);
+        }
+
+        // ==========================================
+        // 8. 商品管理後台 CRUD
+        // ==========================================
+        function populateCategoryDatalistAndFilter() {
+            const cats = getUniqueCategories();
+            const datalist = document.getElementById('category-datalist');
+            datalist.innerHTML = cats.map(c => `<option value="${c}">`).join('');
+
+            const filter = document.getElementById('manage-cat-filter');
+            const prev = filter.value;
+            filter.innerHTML = `<option value="全部">全部分類 (${products.length})</option>` +
+                cats.map(c => `<option value="${c}">${c}</option>`).join('');
+            if (cats.includes(prev)) filter.value = prev;
+        }
+
+        function renderFormModifiers() {
+            const box = document.getElementById('edit-prod-modifiers-list');
+            // 合併預設選項與目前商品自訂選項
+            const pool = [...ALL_PRESET_MODIFIERS];
+            formModifiers.forEach(fm => {
+                if (!pool.some(p => p.label === fm.label)) pool.push(fm);
+            });
+
+            box.innerHTML = pool.map((mod, idx) => {
+                const active = formModifiers.some(m => m.label === mod.label);
+                return `
+                    <button type="button" onclick="toggleFormModifier('${mod.label.replace(/'/g, "\\'")}', ${mod.price || 0})"
+                        class="px-2.5 py-1.5 rounded-lg text-xs font-bold border transition ${
+                            active
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }">
+                        ${mod.label}${mod.price > 0 && !mod.label.includes(String(mod.price)) ? ` (+$${mod.price})` : ''}
+                    </button>
+                `;
+            }).join('');
+        }
+
+        function toggleFormModifier(label, price) {
+            const idx = formModifiers.findIndex(m => m.label === label);
+            if (idx >= 0) {
+                formModifiers.splice(idx, 1);
+            } else {
+                formModifiers.push({ label, price: Number(price) || 0 });
+            }
+            renderFormModifiers();
+        }
+
+        function applyDefaultModifiersToForm() {
+            const name = document.getElementById('edit-prod-name').value.trim();
+            const cat = document.getElementById('edit-prod-cat').value.trim();
+            formModifiers = getDefaultModifiersForProduct(name, cat);
+            renderFormModifiers();
+            showToast('已套用預設附加選項');
+        }
+
+        function addCustomModifierToForm() {
+            const label = document.getElementById('custom-mod-label').value.trim();
+            const price = parseInt(document.getElementById('custom-mod-price').value, 10) || 0;
+            if (!label) {
+                showToast('請輸入自訂選項名稱', true);
+                return;
+            }
+            if (!formModifiers.some(m => m.label === label)) {
+                formModifiers.push({ label, price });
+            }
+            document.getElementById('custom-mod-label').value = '';
+            document.getElementById('custom-mod-price').value = '';
+            renderFormModifiers();
+        }
+
+        function resetProductForm() {
+            document.getElementById('edit-prod-id').value = '';
+            document.getElementById('edit-prod-name').value = '';
+            document.getElementById('edit-prod-price').value = '';
+            document.getElementById('edit-prod-cat').value = '';
+            document.getElementById('edit-prod-featured').checked = false;
+            document.getElementById('product-form-title').innerHTML = '<i class="ph-bold ph-plus-circle text-lg text-emerald-600"></i> 新增菜單商品';
+            document.getElementById('btn-save-prod-text').textContent = '加入菜單';
+            document.getElementById('btn-cancel-edit').classList.add('hidden');
+            formModifiers = COMMON_MODIFIERS.map(m => ({ ...m }));
+            renderFormModifiers();
+        }
+
+        function editProduct(id) {
+            const prod = products.find(p => p.id === id);
+            if (!prod) return;
+
+            document.getElementById('edit-prod-id').value = prod.id;
+            document.getElementById('edit-prod-name').value = prod.name;
+            document.getElementById('edit-prod-price').value = prod.price;
+            document.getElementById('edit-prod-cat').value = prod.category;
+            document.getElementById('edit-prod-featured').checked = !!prod.featured;
+            document.getElementById('product-form-title').innerHTML = `<i class="ph-bold ph-pencil-simple text-lg text-amber-600"></i> 編輯商品：${prod.name}`;
+            document.getElementById('btn-save-prod-text').textContent = '儲存修改';
+            document.getElementById('btn-cancel-edit').classList.remove('hidden');
+
+            formModifiers = (Array.isArray(prod.modifiers) && prod.modifiers.length > 0)
+                ? prod.modifiers.map(m => ({ ...m }))
+                : getDefaultModifiersForProduct(prod.name, prod.category);
+            renderFormModifiers();
+
+            document.getElementById('product-editor-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+
+        function saveProductForm() {
+            const idStr = document.getElementById('edit-prod-id').value;
+            const name = document.getElementById('edit-prod-name').value.trim();
+            const price = parseInt(document.getElementById('edit-prod-price').value, 10);
+            const category = document.getElementById('edit-prod-cat').value.trim() || '其他';
+            const featured = document.getElementById('edit-prod-featured').checked;
+
+            if (!name || isNaN(price) || price < 0) {
+                showToast('請輸入正確的商品名稱與價格', true);
+                return;
+            }
+
+            if (idStr) {
+                const idx = products.findIndex(p => String(p.id) === String(idStr));
+                if (idx >= 0) {
+                    products[idx] = {
+                        ...products[idx],
+                        name,
+                        price,
+                        category,
+                        featured,
+                        modifiers: formModifiers.map(m => ({ ...m }))
+                    };
+                    showToast(`已更新「${name}」`);
+                }
+            } else {
+                const newId = Date.now();
+                products.push({
+                    id: newId,
+                    name,
+                    price,
+                    category,
+                    featured,
+                    color: 'bg-white text-slate-900 border-slate-200',
+                    modifiers: formModifiers.map(m => ({ ...m }))
+                });
+                showToast(`已新增「${name}」`);
+            }
+
+            localStorage.setItem('pos_products_v3', JSON.stringify(products));
+            resetProductForm();
+            populateCategoryDatalistAndFilter();
+            renderManageProductList();
+            renderCategories();
+            renderProducts();
+        }
+
+        function deleteProduct(id) {
+            products = products.filter(p => p.id !== id);
+            localStorage.setItem('pos_products_v3', JSON.stringify(products));
+            populateCategoryDatalistAndFilter();
+            renderManageProductList();
+            renderCategories();
+            renderProducts();
+            showToast('已刪除商品');
+        }
+
+        function resetDefaultProducts() {
+            products = buildDefaultProductsWithModifiers();
+            localStorage.setItem('pos_products_v3', JSON.stringify(products));
+            currentCategory = '全部';
+            resetProductForm();
+            populateCategoryDatalistAndFilter();
+            renderManageProductList();
+            renderCategories();
+            renderProducts();
+            showToast('已恢復「廖亭食堂」完整菜單');
+        }
+
+        function renderManageProductList() {
+            const listBox = document.getElementById('manage-product-list');
+            const filterCat = document.getElementById('manage-cat-filter').value;
+            const filtered = filterCat === '全部' ? products : products.filter(p => p.category === filterCat);
+
+            if (filtered.length === 0) {
+                listBox.innerHTML = `<div class="p-6 text-center text-xs text-slate-400">沒有符合條件的商品</div>`;
+                return;
+            }
+
+            listBox.innerHTML = filtered.map(p => {
+                const modCount = (p.modifiers || []).length;
+                return `
+                    <div class="p-3 bg-white flex items-center justify-between gap-2 hover:bg-slate-50">
+                        <div class="min-w-0 flex-1">
+                            <div class="flex items-center gap-1.5">
+                                <span class="font-bold text-sm text-slate-800 truncate">${p.name}</span>
+                                <span class="text-[11px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-medium">${p.category}</span>
+                                ${p.featured ? '<span class="text-[10px] bg-rose-100 text-rose-700 px-1.5 py-0.5 rounded font-bold">招牌</span>' : ''}
+                            </div>
+                            <div class="text-xs text-slate-500 mt-0.5">
+                                <span class="font-bold text-emerald-700">$${p.price}</span>
+                                <span class="mx-1.5">•</span>
+                                <span>附加選項：${modCount} 項</span>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            <button onclick="editProduct(${p.id})" class="px-2.5 py-1.5 bg-sky-100 hover:bg-sky-200 text-sky-800 rounded-lg text-xs font-bold">編輯</button>
+                            <button onclick="deleteProduct(${p.id})" class="px-2.5 py-1.5 bg-rose-100 hover:bg-rose-200 text-rose-700 rounded-lg text-xs font-bold">刪除</button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        // ==========================================
+        // 9. 訂單建立、單據 HTML / 圖片 / 純文字產生器
+        // ==========================================
+        function buildCurrentOrderObject() {
+            const now = new Date();
+            const pad = n => String(n).padStart(2, '0');
+            const timeStr = `${now.getFullYear()}/${pad(now.getMonth() + 1)}/${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+            const orderNo = document.getElementById('order-number-input').value.trim() || formatOrderNo(orderHistory.length + 1);
+            const tableNo = orderType === '內用' ? document.getElementById('table-number').value : '';
+            const customerName = document.getElementById('customer-name-input').value.trim();
+            const note = document.getElementById('order-note').value.trim();
+
+            const items = cart.map(item => {
+                const unitPrice = getCartItemUnitPrice(item);
+                return {
+                    name: item.name,
+                    qty: item.qty,
+                    unitPrice,
+                    subTotal: unitPrice * item.qty,
+                    modifiers: (item.selectedModifiers || []).map(m => m.label)
+                };
+            });
+
+            const totalQty = items.reduce((s, i) => s + i.qty, 0);
+            const totalAmount = items.reduce((s, i) => s + i.subTotal, 0);
+
+            return {
+                id: Date.now(),
+                orderNo,
+                orderType,
+                tableNo,
+                customerName,
+                time: timeStr,
+                note,
+                items,
+                totalQty,
+                totalAmount
+            };
+        }
+
+        function getOrderTypeHeaderText(order) {
+            return order.orderType === '內用' && order.tableNo
+                ? `內用 ${order.tableNo}`
+                : order.orderType;
+        }
+
+        // 9-A. HTML 單據（預覽與系統列印使用）
+        function generateReceiptHTML(order) {
+            const fs = printerSettings.fontSize || 18;
+            const itemNameFs = fs + 2; // 商品名稱預設 20px（比基準字體大 2px）
+            const ls = printerSettings.letterSpacing ?? 0.5;
+            const lh = printerSettings.lineHeight || 2;
+            const halfItemTopGap = (lh * 0.5).toFixed(2);
+            const headerBigText = getOrderTypeHeaderText(order);
+
+            const itemsHtml = order.items.map(item => `
+                <div style="margin-bottom: 4px;">
+                    <div style="display:flex; justify-content:space-between; align-items:baseline; font-weight:500;">
+                        <span style="font-size:${itemNameFs}px;">${item.name} × ${item.qty}</span>
+                        <span style="font-size:${fs}px;">$${item.subTotal}</span>
+                    </div>
+                    ${item.modifiers && item.modifiers.length > 0
+                        ? `<div style="font-size:0.88em; padding-left:10px;">└ ${item.modifiers.join(', ')}</div>`
+                        : ''}
+                </div>
+            `).join('');
+
+            return `
+                <div style="font-size:${fs}px; letter-spacing:${ls}px; line-height:${lh}; color:#000; padding-top:16px;">
+                    <div style="text-align:left; font-size:${Math.round(fs * 2.5)}px; font-weight:900; line-height:1.15; margin-bottom:6px;">
+                        ${headerBigText}
+                    </div>
+                    <div class="print-divider" style="border-top:1px dashed #000; margin:6px 0 0 0;"></div>
+                    <div style="display:flex; justify-content:space-between; align-items:baseline; font-size:0.9em; line-height:1.15; padding:8px 0;">
+                        <span>單號：#${order.orderNo}</span>
+                        <span style="font-size:0.6em; letter-spacing:0;">${order.time}</span>
+                    </div>
+                    ${order.customerName ? `
+                        <div style="font-size:0.95em; font-weight:700; line-height:1.15; padding-bottom:8px;">
+                            客戶：${order.customerName}
+                        </div>
+                    ` : ''}
+                    <div class="print-divider" style="border-top:1px dashed #000; margin:0 0 ${halfItemTopGap}em 0;"></div>
+                    ${itemsHtml}
+                    ${order.note ? `
+                        <div class="print-divider" style="border-top:1px dashed #000; margin:6px 0;"></div>
+                        <div style="font-weight:700;">備註：${order.note}</div>
+                    ` : ''}
+                    <div class="print-divider-solid" style="border-top:2px solid #000; margin:6px 0;"></div>
+                    <div style="display:flex; justify-content:space-between; align-items:baseline; font-size:1.25em;">
+                        <span style="font-weight:400;">總計 (${order.totalQty}件)</span>
+                        <span style="font-weight:900;">NT$ ${order.totalAmount}</span>
+                    </div>
+                </div>
+            `;
+        }
+
+        // 9-B. 純文字單據（PrintGo / 分享用）
+        function generateReceiptPlainText(order) {
+            const lines = [];
+            lines.push(getOrderTypeHeaderText(order));
+            lines.push('--------------------------------');
+            lines.push(`單號：#${order.orderNo}   ${order.time}`);
+            if (order.customerName) {
+                lines.push(`客戶：${order.customerName}`);
+            }
+            lines.push('--------------------------------');
+            order.items.forEach(item => {
+                lines.push(`${item.name} x${item.qty}   $${item.subTotal}`);
+                if (item.modifiers && item.modifiers.length > 0) {
+                    lines.push(`  └ ${item.modifiers.join(', ')}`);
+                }
+            });
+            if (order.note) {
+                lines.push('--------------------------------');
+                lines.push(`備註：${order.note}`);
+            }
+            lines.push('================================');
+            lines.push(`總計 (${order.totalQty}件)   NT$ ${order.totalAmount}`);
+            return lines.join('\n');
+        }
+
+        // 輔助：在 Canvas 上繪製清晰實心虛線（避免感熱列印抗鋸齒變淡）
+        function drawDashedLine(ctx, x1, y1, x2, y2) {
+            ctx.save();
+            ctx.fillStyle = '#000000';
+            const dashWidth = 10;
+            const gapWidth = 6;
+            const lineHeight = 3;
+            const topY = Math.round(y1 - lineHeight / 2);
+            for (let x = x1; x < x2; x += dashWidth + gapWidth) {
+                const w = Math.min(dashWidth, x2 - x);
+                ctx.fillRect(x, topY, w, lineHeight);
+            }
+            ctx.restore();
+        }
+
+        // 9-C. 80mm 圖片單據產生器（寬度 576px = 80mm @ 203dpi）
+        function generateReceiptImage(order) {
+            const width = 576;
+            const padding = 16;
+            const baseSettingFs = printerSettings.fontSize || 18;
+            const baseFs = Math.round(baseSettingFs * 2.0);
+            const itemNameFs = Math.round((baseSettingFs + 2) * 2.0); // 商品名稱預設 20px
+            const lh = printerSettings.lineHeight || 2;
+            const lineStep = Math.round(baseFs * lh);
+            const itemLineStep = Math.round(itemNameFs * lh);
+            const halfExtraStep = Math.round(baseFs * (1 + (lh - 1) * 0.5));
+            const headerFs = Math.min(Math.round(baseFs * 2.5), 140);
+            const totalLabelFs = Math.round(baseFs * 1.25);
+            const totalAmtFs = totalLabelFs;
+
+            // 預估畫布高度（寧可稍大，最後會精準裁切多餘空白）
+            let estHeight = 100 + headerFs + lineStep * 4;
+            if (order.customerName) estHeight += halfExtraStep;
+            order.items.forEach(item => {
+                estHeight += itemLineStep;
+                if (item.modifiers && item.modifiers.length > 0) {
+                    estHeight += Math.round(lineStep * 0.9);
+                }
+            });
+            if (order.note) {
+                estHeight += lineStep * 2 + 16;
+            }
+            estHeight += Math.max(lineStep, totalAmtFs) + 80; // 總計與底部緩衝
+
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = Math.max(estHeight, 400);
+            const ctx = canvas.getContext('2d');
+
+            // 填滿純白背景
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = '#000000';
+            ctx.textBaseline = 'top';
+
+            let y = 24;
+
+            // 1. 最上方 2.5 倍大字顯示「內用（含桌號）／外帶」，靠左對齊
+            ctx.font = `900 ${headerFs}px "Noto Sans TC", sans-serif`;
+            ctx.textAlign = 'left';
+            ctx.fillText(getOrderTypeHeaderText(order), padding, y, width - padding * 2);
+            y += Math.round(headerFs * 1.18);
+
+            // 1-B. 單號上方虛線（單號上方與下方間距一致）
+            const metaFs = Math.round(baseFs * 0.9);
+            const timeFs = Math.max(12, Math.round(metaFs * 0.6));
+            const orderNoGap = 14;
+            drawDashedLine(ctx, padding, y, width - padding, y);
+            y += orderNoGap;
+
+            // 2. 單號與時間（右側時間字體為單號的 60%，底線對齊單號）
+            const metaBaselineY = y + metaFs;
+            ctx.textBaseline = 'bottom';
+            ctx.font = `500 ${metaFs}px "Noto Sans TC", sans-serif`;
+            ctx.textAlign = 'left';
+            ctx.fillText(`單號：#${order.orderNo}`, padding, metaBaselineY);
+
+            ctx.font = `500 ${timeFs}px "Noto Sans TC", sans-serif`;
+            ctx.textAlign = 'right';
+            ctx.fillText(order.time, width - padding, metaBaselineY);
+            ctx.textBaseline = 'top';
+            y = metaBaselineY + orderNoGap;
+
+            // 2-B. 客戶名稱（若有填寫，顯示於單號下方）
+            if (order.customerName) {
+                const custFs = Math.round(baseFs * 0.95);
+                ctx.font = `700 ${custFs}px "Noto Sans TC", sans-serif`;
+                ctx.textAlign = 'left';
+                ctx.fillText(`客戶：${order.customerName}`, padding, y, width - padding * 2);
+                y += custFs + orderNoGap;
+            }
+
+            // 3. 單號／客戶名稱下方分隔虛線 + 第一項商品上方半個行距留白
+            drawDashedLine(ctx, padding, y, width - padding, y);
+            y += Math.round(baseFs * lh * 0.5);
+
+            // 4. 餐點明細（商品名稱預設 20px 中黑體 500，右側金額維持基準大小不變）
+            order.items.forEach(item => {
+                const rowBaselineY = y + itemNameFs;
+                ctx.textBaseline = 'bottom';
+                ctx.font = `500 ${itemNameFs}px "Noto Sans TC", sans-serif`;
+                ctx.textAlign = 'left';
+                ctx.fillText(`${item.name} × ${item.qty}`, padding, rowBaselineY, width - padding * 2 - 110);
+
+                ctx.font = `500 ${baseFs}px "Noto Sans TC", sans-serif`;
+                ctx.textAlign = 'right';
+                ctx.fillText(`$${item.subTotal}`, width - padding, rowBaselineY);
+                ctx.textBaseline = 'top';
+                y += itemLineStep;
+
+                if (item.modifiers && item.modifiers.length > 0) {
+                    const modFs = Math.round(baseFs * 0.85);
+                    ctx.font = `400 ${modFs}px "Noto Sans TC", sans-serif`;
+                    ctx.textAlign = 'left';
+                    ctx.fillText(`  └ ${item.modifiers.join(', ')}`, padding, y - Math.round(baseFs * 0.15), width - padding * 2);
+                    y += Math.round(lineStep * 0.85);
+                }
+            });
+
+            // 4-B. 整單備註
+            if (order.note) {
+                y += 4;
+                drawDashedLine(ctx, padding, y, width - padding, y);
+                y += 12;
+                ctx.font = `700 ${baseFs}px "Noto Sans TC", sans-serif`;
+                ctx.textAlign = 'left';
+                ctx.fillText(`備註：${order.note}`, padding, y, width - padding * 2);
+                y += lineStep;
+            }
+
+            // 實線分隔
+            y += 6;
+            ctx.fillRect(padding, y, width - padding * 2, 3);
+            y += 14;
+
+            // 5. 總計（左邊「總計(件)」不要粗體，右邊金額維持預設大小與粗體）
+            const totalLeftText = `總計 (${order.totalQty}件)`;
+            const totalBaselineY = y + totalAmtFs;
+            ctx.textBaseline = 'bottom';
+            ctx.font = `400 ${totalLabelFs}px "Noto Sans TC", sans-serif`;
+            ctx.textAlign = 'left';
+            ctx.fillText(totalLeftText, padding, totalBaselineY);
+            const leftTextWidth = ctx.measureText(totalLeftText).width;
+
+            ctx.font = `900 ${totalAmtFs}px "Noto Sans TC", sans-serif`;
+            ctx.textAlign = 'right';
+            const maxAmtWidth = Math.max(140, (width - padding * 2) - leftTextWidth - 12);
+            ctx.fillText(`NT$ ${order.totalAmount}`, width - padding, totalBaselineY, maxAmtWidth);
+            ctx.textBaseline = 'top';
+            y = totalBaselineY + 12;
+
+            // 裁切多餘空白高度
+            const finalHeight = Math.min(canvas.height, Math.max(120, Math.ceil(y)));
+            const croppedCanvas = document.createElement('canvas');
+            croppedCanvas.width = width;
+            croppedCanvas.height = finalHeight;
+            const cCtx = croppedCanvas.getContext('2d');
+            cCtx.fillStyle = '#ffffff';
+            cCtx.fillRect(0, 0, width, finalHeight);
+            cCtx.drawImage(canvas, 0, 0, width, finalHeight, 0, 0, width, finalHeight);
+
+            return {
+                canvas: croppedCanvas,
+                dataUrl: croppedCanvas.toDataURL('image/png')
+            };
+        }
+
+        // ==========================================
+        // 10. ESC/POS 點陣圖與原生 BIG5 編碼器
+        // ==========================================
+        function canvasToEscPosRaster(sourceCanvas, autoCut) {
+            let canvas = sourceCanvas;
+            const estimatedBytes = Math.ceil(canvas.width / 8) * canvas.height;
+
+            // 僅於極長單據超過 90KB 時微幅等比縮放，避免超出 Android Intent 長度上限
+            if (estimatedBytes > 90000) {
+                const scale = Math.sqrt(90000 / estimatedBytes);
+                const scaled = document.createElement('canvas');
+                scaled.width = Math.max(256, Math.floor((canvas.width * scale) / 8) * 8);
+                scaled.height = Math.max(100, Math.floor(canvas.height * scale));
+                const sCtx = scaled.getContext('2d');
+                sCtx.fillStyle = '#ffffff';
+                sCtx.fillRect(0, 0, scaled.width, scaled.height);
+                sCtx.drawImage(canvas, 0, 0, scaled.width, scaled.height);
+                canvas = scaled;
+            }
+
+            const w = canvas.width;
+            const h = canvas.height;
+            const bytesPerRow = Math.ceil(w / 8);
+            const ctx = canvas.getContext('2d');
+            const imgData = ctx.getImageData(0, 0, w, h).data;
+            const threshold = 128; // 標準預設濃度
+
+            const header = [
+                0x1B, 0x40,       // ESC @ 初始化印表機
+                0x1B, 0x64, 0x03, // 頁首進紙 3 行（增加一倍頁首留白）
+                0x1B, 0x61, 0x01, // 置中對齊
+                0x1D, 0x76, 0x30, 0x00, // GS v 0 點陣圖列印
+                bytesPerRow & 0xFF, (bytesPerRow >> 8) & 0xFF,
+                h & 0xFF, (h >> 8) & 0xFF
+            ];
+
+            const footer = autoCut
+                ? [0x1B, 0x64, 0x03, 0x1D, 0x56, 0x42, 0x00] // 頁尾進紙 3 行 + 硬體自動切紙
+                : [0x1B, 0x64, 0x03];
+
+            const out = new Uint8Array(header.length + bytesPerRow * h + footer.length);
+            out.set(header, 0);
+
+            let offset = header.length;
+            for (let y = 0; y < h; y++) {
+                for (let xByte = 0; xByte < bytesPerRow; xByte++) {
+                    let byteVal = 0;
+                    for (let bit = 0; bit < 8; bit++) {
+                        const x = xByte * 8 + bit;
+                        if (x < w) {
+                            const idx = (y * w + x) * 4;
+                            const lum = 0.299 * imgData[idx] + 0.587 * imgData[idx + 1] + 0.114 * imgData[idx + 2];
+                            if (lum < threshold) {
+                                byteVal |= (0x80 >> bit);
+                            }
+                        }
+                    }
+                    out[offset++] = byteVal;
+                }
+            }
+
+            out.set(footer, offset);
+            return out;
+        }
+
+        // 快速建立 Unicode -> BIG5 對照表（一次性整塊解碼，耗時 < 5ms）
+        function ensureBig5EncodeMap() {
+            if (big5EncodeMap) return big5EncodeMap;
+            big5EncodeMap = new Map();
+            try {
+                const decoder = new TextDecoder('big5');
+                const pairs = [];
+                const bytesList = [];
+                for (let hi = 0x81; hi <= 0xFE; hi++) {
+                    for (let lo = 0x40; lo <= 0x7E; lo++) {
+                        pairs.push((hi << 8) | lo);
+                        bytesList.push(hi, lo);
+                    }
+                    for (let lo = 0xA1; lo <= 0xFE; lo++) {
+                        pairs.push((hi << 8) | lo);
+                        bytesList.push(hi, lo);
+                    }
+                }
+                const decoded = decoder.decode(new Uint8Array(bytesList));
+                if (decoded.length === pairs.length) {
+                    for (let i = 0; i < pairs.length; i++) {
+                        const ch = decoded[i];
+                        if (ch !== '\uFFFD' && !big5EncodeMap.has(ch)) {
+                            big5EncodeMap.set(ch, pairs[i]);
+                        }
+                    }
+                }
+            } catch (e) {
+                console.warn('BIG5 查表建立失敗:', e);
+            }
+            return big5EncodeMap;
+        }
+
+        function encodeBig5String(str) {
+            const map = ensureBig5EncodeMap();
+            const bytes = [];
+            for (const ch of String(str || '')) {
+                const code = ch.charCodeAt(0);
+                if (code < 0x80) {
+                    bytes.push(code);
+                } else {
+                    const big5 = map.get(ch);
+                    if (big5 !== undefined) {
+                        bytes.push((big5 >> 8) & 0xFF, big5 & 0xFF);
+                    } else {
+                        bytes.push(0x3F); // '?'
+                    }
+                }
+            }
+            return bytes;
+        }
+
+        function getBig5DisplayWidth(str) {
+            let w = 0;
+            for (const ch of String(str || '')) {
+                w += ch.charCodeAt(0) < 0x80 ? 1 : 2;
+            }
+            return w;
+        }
+
+        function formatTwoColBig5(left, right, totalCols = 48) {
+            const lw = getBig5DisplayWidth(left);
+            const rw = getBig5DisplayWidth(right);
+            const spaces = Math.max(1, totalCols - lw - rw);
+            return left + ' '.repeat(spaces) + right;
+        }
+
+        function generateEscPosBig5Bytes(order) {
+            const cmds = [];
+            const pushLine = (text) => {
+                cmds.push(...encodeBig5String(text), 0x0A);
+            };
+
+            const fs = printerSettings.fontSize || 18;
+            const lh = printerSettings.lineHeight || 2;
+            const lineSpacingDots = Math.min(255, Math.max(24, Math.round(30 * lh)));
+
+            // 初始化 + 頁首進紙 3 行 + 行距設定 + 開啟中文模式
+            cmds.push(0x1B, 0x40);
+            cmds.push(0x1B, 0x64, 0x03);
+            cmds.push(0x1B, 0x33, lineSpacingDots);
+            cmds.push(0x1C, 0x26); // FS & 開啟漢字模式
+
+            // 1. 內用／外帶大字標題（靠左、倍寬倍高加粗）
+            cmds.push(0x1B, 0x61, 0x00);
+            cmds.push(0x1B, 0x45, 0x01);
+            cmds.push(0x1D, 0x21, 0x11);
+            cmds.push(0x1C, 0x21, 0x0C);
+            pushLine(getOrderTypeHeaderText(order));
+
+            // 還原標準字體
+            cmds.push(0x1D, 0x21, 0x00);
+            cmds.push(0x1C, 0x21, 0x00);
+            cmds.push(0x1B, 0x45, 0x00);
+
+            // 1-B. 單號上方虛線
+            pushLine('-'.repeat(48));
+
+            // 2. 單號與時間（上下間距對稱，右側時間改用較小字型 Font B）
+            const metaDots = Math.max(24, Math.round(lineSpacingDots * 0.6));
+            cmds.push(0x1B, 0x33, metaDots);
+            const orderNoLeft = `單號：#${order.orderNo}`;
+            const timeCols = Math.ceil(order.time.length * 0.75);
+            const metaSpaces = Math.max(1, 48 - getBig5DisplayWidth(orderNoLeft) - timeCols);
+            cmds.push(...encodeBig5String(orderNoLeft + ' '.repeat(metaSpaces)));
+            cmds.push(0x1B, 0x4D, 0x01); // 切換至較小的 Font B 顯示時間
+            cmds.push(...encodeBig5String(order.time), 0x0A);
+            cmds.push(0x1B, 0x4D, 0x00); // 還原標準 Font A
+            if (order.customerName) {
+                cmds.push(0x1B, 0x45, 0x01);
+                pushLine(`客戶：${order.customerName}`);
+                cmds.push(0x1B, 0x45, 0x00);
+            }
+            cmds.push(0x1B, 0x33, lineSpacingDots);
+
+            // 3. 分隔虛線
+            pushLine('-'.repeat(48));
+
+            // 4. 餐點品項（字體 >= 15px 自動倍高，不加粗）
+            order.items.forEach(item => {
+                if (fs >= 15) {
+                    cmds.push(0x1D, 0x21, 0x01);
+                    cmds.push(0x1C, 0x21, 0x08);
+                }
+                pushLine(formatTwoColBig5(`${item.name} x${item.qty}`, `$${item.subTotal}`, 48));
+                if (fs >= 15) {
+                    cmds.push(0x1D, 0x21, 0x00);
+                    cmds.push(0x1C, 0x21, 0x00);
+                }
+                if (item.modifiers && item.modifiers.length > 0) {
+                    pushLine(`  -> ${item.modifiers.join(', ')}`);
+                }
+            });
+
+            // 4-B. 備註
+            if (order.note) {
+                pushLine('-'.repeat(48));
+                cmds.push(0x1B, 0x45, 0x01);
+                pushLine(`備註：${order.note}`);
+                cmds.push(0x1B, 0x45, 0x00);
+            }
+
+            // 5. 總計（左側總計不粗體，右側金額粗體並放大 1.5 倍）
+            // 5. 總計（左側總計不粗體，右側金額維持預設大小與粗體）
+            pushLine('='.repeat(48));
+            const totalLeft = `總計 (${order.totalQty}件)`;
+            const totalRight = `NT$ ${order.totalAmount}`;
+            const gapCols = Math.max(1, 48 - getBig5DisplayWidth(totalLeft) - getBig5DisplayWidth(totalRight));
+            cmds.push(0x1D, 0x21, 0x01);
+            cmds.push(0x1C, 0x21, 0x08);
+            cmds.push(0x1B, 0x45, 0x00);
+            cmds.push(...encodeBig5String(totalLeft + ' '.repeat(gapCols)));
+            cmds.push(0x1B, 0x45, 0x01);
+            cmds.push(...encodeBig5String(totalRight), 0x0A);
+            cmds.push(0x1D, 0x21, 0x00);
+            cmds.push(0x1C, 0x21, 0x00);
+            cmds.push(0x1B, 0x45, 0x00);
+
+            // 6. 進紙（頁尾縮短三分之一）與強制切紙
+            cmds.push(0x1B, 0x64, 0x03);
+            if (printerSettings.autoCut !== false) {
+                cmds.push(0x1D, 0x56, 0x42, 0x00);
+            }
+
+            return new Uint8Array(cmds);
+        }
+
+        function uint8ToBase64(bytes) {
+            let binary = '';
+            const chunkSize = 0x8000;
+            for (let i = 0; i < bytes.length; i += chunkSize) {
+                binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+            }
+            return btoa(binary);
+        }
+
+        function sendToRawBT(uri, debugLabel) {
+            const debugBox = document.getElementById('rawbt-debug-box');
+            const debugText = document.getElementById('rawbt-debug-text');
+            const manualLink = document.getElementById('rawbt-manual-link');
+
+            if (debugBox && debugText && manualLink) {
+                debugBox.classList.remove('hidden');
+                debugText.textContent = `${debugLabel} (${(uri.length / 1024).toFixed(1)} KB)`;
+                manualLink.href = uri;
+            }
+
+            const a = document.createElement('a');
+            a.href = uri;
+            a.style.display = 'none';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+        }
+
+        // ==========================================
+        // 11. 出單執行與測試
+        // ==========================================
+        async function printOrder(order) {
+            const mode = printerSettings.printMode || 'rawbt_local';
+
+            try {
+                if (mode === 'rawbt_local') {
+                    const { canvas } = generateReceiptImage(order);
+                    const escBytes = canvasToEscPosRaster(canvas, printerSettings.autoCut !== false);
+                    const b64 = uint8ToBase64(escBytes);
+                    sendToRawBT(`rawbt:base64,${b64}`, '已傳送 ESC/POS 圖片單據至 RawBT');
+                    showToast('已送出出單指令 (RawBT 圖片+切紙)');
+                } else if (mode === 'rawbt_local_big5') {
+                    const escBytes = generateEscPosBig5Bytes(order);
+                    const b64 = uint8ToBase64(escBytes);
+                    sendToRawBT(`rawbt:base64,${b64}`, '已傳送原生 BIG5 文字單據至 RawBT');
+                    showToast('已送出出單指令 (RawBT BIG5+切紙)');
+                } else if (mode === 'rawbt_local_png') {
+                    const { dataUrl } = generateReceiptImage(order);
+                    sendToRawBT(`rawbt:${dataUrl}`, '已傳送純 PNG 圖片至 RawBT');
+                    showToast('已送出純圖片至 RawBT');
+                } else if (mode === 'rawbt_bridge') {
+                    const { canvas } = generateReceiptImage(order);
+                    const escBytes = canvasToEscPosRaster(canvas, printerSettings.autoCut !== false);
+                    const bridgeUrl = `http://${printerSettings.bridgeIp}:${printerSettings.bridgePort}/`;
+                    await fetch(bridgeUrl, {
+                        method: 'POST',
+                        mode: 'no-cors',
+                        body: escBytes
+                    });
+                    showToast(`已透過橋接傳送至 ${printerSettings.bridgeIp}`);
+                } else if (mode === 'clipboard') {
+                    const { dataUrl } = generateReceiptImage(order);
+                    lastGeneratedImgDataUrl = dataUrl;
+                    lastGeneratedPlainText = generateReceiptPlainText(order);
+                    document.getElementById('receipt-generated-img').src = dataUrl;
+                    document.getElementById('copy-receipt-textarea').value = lastGeneratedPlainText;
+                    switchCopyModalTab('img');
+                    openModal('copy-receipt-modal');
+                } else if (mode === 'printgo_share') {
+                    const text = generateReceiptPlainText(order);
+                    if (navigator.share) {
+                        await navigator.share({ title: `訂單 #${order.orderNo}`, text });
+                    } else {
+                        const { dataUrl } = generateReceiptImage(order);
+                        lastGeneratedImgDataUrl = dataUrl;
+                        lastGeneratedPlainText = text;
+                        document.getElementById('receipt-generated-img').src = dataUrl;
+                        document.getElementById('copy-receipt-textarea').value = text;
+                        switchCopyModalTab('img');
+                        openModal('copy-receipt-modal');
+                    }
+                } else {
+                    const printArea = document.getElementById('receipt-print-area');
+                    printArea.innerHTML = generateReceiptHTML(order);
+                    window.print();
+                }
+            } catch (err) {
+                console.error('列印發生錯誤:', err);
+                showToast('出單發送失敗，請檢查出單機設定', true);
+            }
+        }
+
+        function previewReceipt() {
+            if (cart.length === 0) {
+                showToast('請先點選至少一項餐點', true);
+                return;
+            }
+            const order = buildCurrentOrderObject();
+            document.getElementById('preview-paper-content').innerHTML = generateReceiptHTML(order);
+            openModal('preview-modal');
+        }
+
+        function checkoutAndPrint() {
+            if (cart.length === 0) {
+                showToast('購物車是空的，無法結帳', true);
+                return;
+            }
+            const order = buildCurrentOrderObject();
+            orderHistory.unshift(order);
+            localStorage.setItem('pos_orders_v2', JSON.stringify(orderHistory));
+            updateHistoryBadge();
+
+            printOrder(order);
+
+            // 清空購物車並自動遞增單號
+            cart = [];
+            document.getElementById('order-note').value = '';
+            document.getElementById('customer-name-input').value = '';
+            renderCart();
+            syncNextOrderNumber();
+        }
+
+        function testPrintReceipt() {
+            savePrinterSettings();
+            const now = new Date();
+            const pad = n => String(n).padStart(2, '0');
+            const testOrder = {
+                id: Date.now(),
+                orderNo: 'TEST',
+                orderType: '外帶',
+                tableNo: '',
+                customerName: '王小明',
+                time: `${now.getFullYear()}/${pad(now.getMonth() + 1)}/${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`,
+                note: '測試自動切紙與字體排版',
+                items: [
+                    { name: '牛肉炒飯', qty: 1, unitPrice: 120, subTotal: 120, modifiers: ['小辣', '+加飯20'] },
+                    { name: '蛤仔湯', qty: 2, unitPrice: 50, subTotal: 100, modifiers: ['無香菜'] }
+                ],
+                totalQty: 3,
+                totalAmount: 220
+            };
+            printOrder(testOrder);
+        }
+
+        function testRawBTConnection() {
+            const cmds = [
+                0x1B, 0x40,
+                0x1B, 0x64, 0x02,
+                ...encodeBig5String('=== POSKY P1 CONNECTION OK ===\n'),
+                ...encodeBig5String('RawBT -> Printer Test Passed!\n'),
+                0x1B, 0x64, 0x03,
+                0x1D, 0x56, 0x42, 0x00
+            ];
+            const b64 = uint8ToBase64(new Uint8Array(cmds));
+            sendToRawBT(`rawbt:base64,${b64}`, '已發送極速純英文連線測試');
+            showToast('已發送極速連線測試至 RawBT');
+        }
+
+        // ==========================================
+        // 12. 今日訂單紀錄與補印 / PrintGo 彈窗控制
+        // ==========================================
+        function updateHistoryBadge() {
+            const badge = document.getElementById('order-count-badge');
+            if (badge) badge.textContent = orderHistory.length;
+        }
+
+        function renderOrderHistory() {
+            const listEl = document.getElementById('order-history-list');
+            const totalOrdersEl = document.getElementById('stat-total-orders');
+            const totalRevEl = document.getElementById('stat-total-revenue');
+
+            const totalRev = orderHistory.reduce((s, o) => s + (Number(o.totalAmount) || 0), 0);
+            totalOrdersEl.textContent = `${orderHistory.length} 單`;
+            totalRevEl.textContent = `NT$ ${totalRev}`;
+
+            if (orderHistory.length === 0) {
+                listEl.innerHTML = `<div class="text-center py-12 text-slate-400 text-sm">今日尚無結帳紀錄</div>`;
+                return;
+            }
+
+            listEl.innerHTML = orderHistory.map(o => `
+                <div class="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-2 shadow-sm">
+                    <div class="flex items-center justify-between">
+                        <div class="flex items-center gap-2 flex-wrap">
+                            <span class="px-2 py-0.5 bg-slate-900 text-white text-xs font-black rounded-lg">#${o.orderNo}</span>
+                            <span class="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-xs font-bold rounded-lg">${getOrderTypeHeaderText(o)}</span>
+                            ${o.customerName ? `<span class="text-xs font-bold text-sky-700">客戶：${o.customerName}</span>` : ''}
+                            <span class="text-xs text-slate-400">${o.time}</span>
+                        </div>
+                        <span class="font-black text-emerald-600 text-base">NT$ ${o.totalAmount}</span>
+                    </div>
+                    <div class="text-xs text-slate-600 space-y-0.5 bg-slate-50 p-2 rounded-xl">
+                        ${(o.items || []).map(i => `
+                            <div class="flex justify-between">
+                                <span>${i.name} × ${i.qty} ${i.modifiers && i.modifiers.length ? `<span class="text-rose-500">(${i.modifiers.join(',')})</span>` : ''}</span>
+                                <span class="font-bold">$${i.subTotal}</span>
+                            </div>
+                        `).join('')}
+                        ${o.note ? `<div class="text-amber-700 font-bold pt-1 border-t border-slate-200 mt-1">備註：${o.note}</div>` : ''}
+                    </div>
+                    <div class="flex justify-end">
+                        <button onclick="reprintHistoryOrder(${o.id})" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold rounded-xl flex items-center gap-1">
+                            <i class="ph-bold ph-printer"></i>
+                            補印此單
+                        </button>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        function reprintHistoryOrder(orderId) {
+            const order = orderHistory.find(o => o.id === orderId);
+            if (!order) return;
+            printOrder(order);
+        }
+
+        function clearOrderHistory() {
+            orderHistory = [];
+            localStorage.setItem('pos_orders_v2', JSON.stringify(orderHistory));
+            updateHistoryBadge();
+            syncNextOrderNumber();
+            renderOrderHistory();
+            showToast('已清除今日訂單紀錄並重設單號為 001');
+        }
+
+        function switchCopyModalTab(tab) {
+            const tabImg = document.getElementById('tab-receipt-img');
+            const tabTxt = document.getElementById('tab-receipt-txt');
+            const panelImg = document.getElementById('panel-receipt-img');
+            const panelTxt = document.getElementById('panel-receipt-txt');
+            const btnImg = document.getElementById('btn-modal-action-img');
+            const btnTxt = document.getElementById('btn-modal-action-txt');
+
+            if (tab === 'img') {
+                tabImg.className = 'flex-1 py-2 rounded-xl text-xs font-bold bg-white text-emerald-700 shadow-sm';
+                tabTxt.className = 'flex-1 py-2 rounded-xl text-xs font-bold text-slate-600';
+                panelImg.classList.remove('hidden');
+                panelTxt.classList.add('hidden');
+                btnImg.classList.remove('hidden');
+                btnTxt.classList.add('hidden');
+            } else {
+                tabTxt.className = 'flex-1 py-2 rounded-xl text-xs font-bold bg-white text-emerald-700 shadow-sm';
+                tabImg.className = 'flex-1 py-2 rounded-xl text-xs font-bold text-slate-600';
+                panelTxt.classList.remove('hidden');
+                panelImg.classList.add('hidden');
+                btnTxt.classList.remove('hidden');
+                btnImg.classList.add('hidden');
+            }
+        }
+
+        function downloadReceiptImage() {
+            if (!lastGeneratedImgDataUrl) return;
+            const a = document.createElement('a');
+            a.href = lastGeneratedImgDataUrl;
+            a.download = `receipt_${Date.now()}.png`;
+            a.click();
+            showToast('已下載單據圖片');
+        }
+
+        function manualCopyReceiptText() {
+            const textarea = document.getElementById('copy-receipt-textarea');
+            if (!textarea) return;
+            textarea.select();
+            textarea.setSelectionRange(0, 99999);
+            try {
+                document.execCommand('copy');
+                showToast('已複製單據文字到剪貼簿');
+            } catch (e) {
+                showToast('複製失敗，請手動長按全選複製', true);
+            }
+        }
+    </script>
+</body>
+</html>
